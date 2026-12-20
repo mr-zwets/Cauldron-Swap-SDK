@@ -1,15 +1,21 @@
 import {
-  Contract,
   ElectrumNetworkProvider,
   SignatureTemplate,
   TransactionBuilder,
+  type Network,
   type NetworkProvider,
   type Recipient,
-  type Utxo,
+  type SpendableUtxo,
+  type Unlocker,
 } from 'cashscript';
 import { binToHex, hash160, encodeCashAddress, CashAddressType, CashAddressNetworkPrefix } from '@bitauth/libauth'
 import type { CauldronActivePool, CauldronNetwork } from './interfaces.js';
-import { cauldronArtifactWithPkh, convertPoolToUtxo, gatherBchUtxos, gatherTokenUtxos, validateTokenAddress } from './utils.js';
+import {
+  cauldronPoolTokenAddress,
+  createCauldronManagePoolUnlocker,
+  createCauldronSwapUnlocker,
+} from './contract.js';
+import { convertPoolToUtxo, gatherBchUtxos, gatherTokenUtxos, validateTokenAddress } from './utils.js';
 import { ceilDiv, computeOptimalBuy, computeOptimalSell } from './multipool.js';
 import {
   addBchChangeOutput,
@@ -23,17 +29,17 @@ import {
 function buildCauldronInputsOutputs(
   allocations: { pool: CauldronActivePool; demandAmount: bigint }[],
   direction: 'buy' | 'sell',
-  options: { provider: NetworkProvider; contractType: 'p2sh32' }
+  network: Network,
 ) {
-  const cauldronInputs: { utxo: Utxo; contract: Contract }[] = [];
+  const cauldronInputs: { utxo: SpendableUtxo; unlocker: Unlocker }[] = [];
   const cauldronOutputs: Recipient[] = [];
   let totalUserReceive = 0n;
 
   for (const allocation of allocations) {
     const pool = allocation.pool
     const cauldronUtxo = convertPoolToUtxo(pool)
-    const cauldronArtifact = cauldronArtifactWithPkh(pool.owner_pkh)
-    const cauldronContract = new Contract(cauldronArtifact, [], options)
+    const unlocker = createCauldronSwapUnlocker(pool.owner_pkh)
+    const poolTokenAddress = cauldronPoolTokenAddress(pool.owner_pkh, network)
 
     // calculate new pool state after trade
     const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats)
@@ -61,9 +67,9 @@ function buildCauldronInputsOutputs(
       totalUserReceive += tradeValue - feeAmount
     }
 
-    cauldronInputs.push({ utxo: cauldronUtxo, contract: cauldronContract })
+    cauldronInputs.push({ utxo: cauldronUtxo, unlocker })
     cauldronOutputs.push({
-      to: cauldronContract.tokenAddress,
+      to: poolTokenAddress,
       amount: newSats,
       token: {
         category: pool.token_id,
@@ -87,7 +93,7 @@ export async function prepareBuyTokens(
   userTokenAddress:string,
   signer:string | Uint8Array,
   provider:NetworkProvider = new ElectrumNetworkProvider('mainnet'),
-  userUtxos?:Utxo[],
+  userUtxos?:SpendableUtxo[],
   feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
 ){
   validateTokenAddress(userTokenAddress)
@@ -96,9 +102,8 @@ export async function prepareBuyTokens(
   if(!pools.every(p => p.token_id === pools[0].token_id)) throw new Error('All pools must share the same token_id')
 
   const allocations = computeOptimalBuy(pools, amountToBuy, 2n);
-  const options = { provider, contractType:'p2sh32' as const };
 
-  const { cauldronInputs, cauldronOutputs } = buildCauldronInputsOutputs(allocations, 'buy', options)
+  const { cauldronInputs, cauldronOutputs } = buildCauldronInputsOutputs(allocations, 'buy', provider.network)
 
   const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress);
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
@@ -130,7 +135,7 @@ export async function prepareBuyTokens(
   // build transaction — cauldron inputs/outputs first (OP_INPUTINDEX constraint)
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
   for (const cauldronInput of cauldronInputs) {
-    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.contract.unlock.swap())
+    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
   }
   transactionBuilder.addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
     .addOutputs([...cauldronOutputs, boughtTokensOutput])
@@ -158,7 +163,7 @@ export async function prepareSellTokens(
   userTokenAddress:string,
   signer:string | Uint8Array,
   provider:NetworkProvider = new ElectrumNetworkProvider('mainnet'),
-  userUtxos?:Utxo[],
+  userUtxos?:SpendableUtxo[],
   feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
 ){
   validateTokenAddress(userTokenAddress)
@@ -168,9 +173,8 @@ export async function prepareSellTokens(
 
   const allocations = computeOptimalSell(pools, amountToSell, 2n);
   const tokenId = allocations[0].pool.token_id;
-  const options = { provider, contractType:'p2sh32' as const };
 
-  const { cauldronInputs, cauldronOutputs, totalUserReceive } = buildCauldronInputsOutputs(allocations, 'sell', options)
+  const { cauldronInputs, cauldronOutputs, totalUserReceive } = buildCauldronInputsOutputs(allocations, 'sell', provider.network)
 
   const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress);
   const userTokenUtxos = resolvedUserUtxos.filter(utxo => utxo.token?.category === tokenId)
@@ -211,7 +215,7 @@ export async function prepareSellTokens(
 
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
   for (const cauldronInput of cauldronInputs) {
-    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.contract.unlock.swap())
+    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
   }
   transactionBuilder.addInputs(userTokenInputs, userTemplate.unlockP2PKH())
     .addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
@@ -243,7 +247,7 @@ export async function prepareWithdrawAll(
   const cauldronUtxo = convertPoolToUtxo(pool);
 
   const ownerTemplate = new SignatureTemplate(signer)
-  const ownerPk = ownerTemplate.getPublicKey()
+  const ownerPk = ownerTemplate.publicKey
 
   // Derive owner pkh from provided private key and compare to pool owner pkh
   const ownerPkh = binToHex(hash160((ownerPk)))
@@ -251,11 +255,7 @@ export async function prepareWithdrawAll(
     throw new Error('Provided private key does not match pool owner')
   }
 
-  // Get the specific cauldron contract for the selected pool (based on owner pkh)
-  // add 'false' to use the managePool artifact
-  const cauldronArtifact = cauldronArtifactWithPkh(pool.owner_pkh, false)
-  const options = { provider, contractType:'p2sh32' as const };
-  const cauldronContract = new Contract(cauldronArtifact, [], options);
+  const managePoolUnlocker = createCauldronManagePoolUnlocker(pool.owner_pkh, ownerTemplate)
 
   const userTokenOutput:Recipient = {
     to: userTokenAddress,
@@ -268,7 +268,7 @@ export async function prepareWithdrawAll(
 
   // the pool's BCH funds the fee, the remainder returns to the owner in the change output
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
-    .addInput(cauldronUtxo, cauldronContract.unlock.managePool(ownerPk, ownerTemplate))
+    .addInput(cauldronUtxo, managePoolUnlocker)
     .addOutput(userTokenOutput)
   addBchChangeOutput(transactionBuilder, userTokenAddress, feeRateSatsPerByte)
 
@@ -290,7 +290,7 @@ export async function prepareCreatePool(
   signer:string | Uint8Array,
   network:CauldronNetwork = 'mainnet',
   provider:NetworkProvider = new ElectrumNetworkProvider(network),
-  userUtxos?:Utxo[],
+  userUtxos?:SpendableUtxo[],
   feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
 ){
   assertValidFeeRate(feeRateSatsPerByte)
@@ -299,15 +299,13 @@ export async function prepareCreatePool(
 
   // Derive owner address and PKH from signer
   const signerTemplate = new SignatureTemplate(signer)
-  const ownerPk = signerTemplate.getPublicKey()
+  const ownerPk = signerTemplate.publicKey
   const ownerPkh = binToHex(hash160(ownerPk))
   const addressPrefix = network === 'mainnet' ? CashAddressNetworkPrefix.mainnet : CashAddressNetworkPrefix.testnet;
   const userTokenAddress = encodeCashAddress({ prefix: addressPrefix, type: CashAddressType.p2pkhWithTokens, payload: hash160(ownerPk) }).address
 
-  // Build the Cauldron contract for this owner
-  const cauldronArtifact = cauldronArtifactWithPkh(ownerPkh)
-  const options = { provider, contractType:'p2sh32' as const };
-  const cauldronContract = new Contract(cauldronArtifact, [], options)
+  // Derive the Cauldron pool address for this owner
+  const poolContractAddress = cauldronPoolTokenAddress(ownerPkh, network)
 
   const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress)
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
@@ -336,7 +334,7 @@ export async function prepareCreatePool(
 
   // Build outputs
   const poolOutput:Recipient = {
-    to: cauldronContract.tokenAddress,
+    to: poolContractAddress,
     amount: satsAmount,
     token: {
       category: tokenId,
@@ -367,5 +365,5 @@ export async function prepareCreatePool(
   addBchChangeOutput(transactionBuilder, userTokenAddress, feeRateSatsPerByte)
 
   const inputUtxos = [...userTokenInputs, ...bchInputUtxos]
-  return { transactionBuilder, inputUtxos, poolContractAddress: cauldronContract.tokenAddress, ownerPkh }
+  return { transactionBuilder, inputUtxos, poolContractAddress, ownerPkh }
 }

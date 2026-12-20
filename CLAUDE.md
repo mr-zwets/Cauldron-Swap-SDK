@@ -30,14 +30,14 @@ pnpm test -- --run test/swap.test.ts  # run a single test file
 - `src/indexer.ts` — `getCauldronPools` and the indexer URLs
 - `src/cauldronManager.ts` — `CauldronManager`, which binds a provider and fee rate and forwards to the functions above
 - `src/multipool.ts` — Pure bigint math module for optimal trade splitting across multiple pools. Exports `computeOptimalBuy`, `computeOptimalSell`, rate-targeted helpers (`computeBuyAmountBelowRate`, `computeSellAmountAboveRate`), price-impact helpers (`bestMarginalBuyRate`, `bestMarginalSellRate`, `computeEffectiveBuyImpact`/`Sell`, `computeMarginalBuyImpact`/`Sell`), and math utilities (`isqrt`, `ceilDiv`, `calcBuyFromPool`, `calcSellToPool`)
-- `src/utils.ts` — `cauldronArtifactWithPkh()` patches a `<withdraw_pkh>` placeholder in artifact bytecode at runtime; `convertPoolToUtxo()` adapts pool data to CashScript UTXO format; `validateTokenAddress()` validates CashAddress is token-aware; `gatherBchUtxos()` / `gatherTokenUtxos()` for UTXO selection
+- `src/contract.ts` — Builds the 68-byte raw BCH Script Cauldron redeemScript for a given `owner_pkh`, derives its P2SH32 `lockingBytecode` and token address, and provides CashScript `0.14.1` custom `Unlocker`s (`createCauldronSwapUnlocker`, `createCauldronManagePoolUnlocker`) (see `docs/contract.md`)
+- `src/utils.ts` — `convertPoolToUtxo()` adapts pool data to CashScript `SpendableUtxo` format (including P2SH32 `lockingBytecode`); `validateTokenAddress()` validates CashAddress is token-aware; `gatherBchUtxos()` / `gatherTokenUtxos()` for UTXO selection
 - `src/interfaces.ts` — `CauldronActivePool`, `PoolAllocation` and `CauldronNetwork` type definitions
 - `src/fees.ts` / `src/errors.ts` — Fee rate handling and the typed funding errors
-- `src/artifact/` — Two custom CashScript JSON artifacts (swap and managePool) since the Cauldron contract is raw BCH Script, not CashScript (see `docs/artifacts.md` for rationale)
 
-### Why two artifacts
+### Custom unlockers
 
-CashScript doesn't support multi-function contracts with proper function indexing for raw script contracts. `swap_artifact.json` has a no-arg `swap()` function; `managepool_artifact.json` has `managePool(pubkey, sig)`. The `<withdraw_pkh>` template variable in the bytecode is replaced at runtime with the actual pool owner's public key hash.
+Cauldron is raw BCH Script that branches on `OP_DEPTH` (empty stack = swap, `[sig, pubkey]` = owner withdraw/manage) with `<withdraw_pkh>` embedded in the middle of the redeemScript. `src/contract.ts` builds the 68-byte redeemScript directly from `@bitauth/libauth` opcodes and exposes custom CashScript `Unlocker`s instead of JSON artifacts. Both `debug()` and `MockNetworkProvider` VM validation evaluate them directly.
 
 ### Multi-pool optimal trading
 

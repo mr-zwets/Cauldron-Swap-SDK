@@ -1,5 +1,4 @@
 import {
-  Contract,
   MockNetworkProvider,
   randomUtxo,
   type Utxo,
@@ -19,7 +18,8 @@ import {
   DEFAULT_FEE_RATE_SATS_PER_BYTE,
 } from '../src/fees.js';
 import { InsufficientFundsError, InsufficientTokensError } from '../src/errors.js';
-import { cauldronArtifactWithPkh, convertPoolToUtxo } from '../src/utils.js';
+import { cauldronLockingBytecodeHex } from '../src/contract.js';
+import { convertPoolToUtxo } from '../src/utils.js';
 import type { CauldronActivePool } from '../src/interfaces.js';
 import { expectFeeRate } from './utils.js';
 
@@ -44,10 +44,8 @@ const testFuruPool: CauldronActivePool = {
 function setupProvider(pools: CauldronActivePool[], userInputs: Utxo[]) {
   const provider = new MockNetworkProvider();
   provider.network = 'mainnet';
-  const options = { provider, contractType: 'p2sh32' as const };
   for (const pool of pools) {
-    const cauldronContract = new Contract(cauldronArtifactWithPkh(pool.owner_pkh), [], options);
-    provider.addUtxo(cauldronContract.address, convertPoolToUtxo(pool));
+    provider.addUtxo(cauldronLockingBytecodeHex(pool.owner_pkh), convertPoolToUtxo(pool));
   }
   for (const utxo of userInputs) {
     provider.addUtxo(testUserTokenAddress, utxo);
@@ -245,11 +243,11 @@ describe('prepare functions target the configured fee rate', () => {
     // a valid token address, but on chipnet while the provider is on mainnet. Selling the exact balance
     // leaves no token change, so the BCH change output is the first one to hit the bad address
     const chipnetTokenAddress = "bchtest:zps99uejnueu4dsv0dd2m9u9uzxntg66nyl7c7z260"
-    const userUtxos = [
+    const provider = setupProvider([testFuruPool], [
       randomUtxo({ satoshis: 1000n, token: { category: testFuruPool.token_id, amount: 200n } }),
       randomUtxo({ satoshis: 100_000n }),
-    ]
-    const provider = setupProvider([testFuruPool], userUtxos)
+    ])
+    const userUtxos = await provider.getUtxos(testUserTokenAddress)
 
     const error = await prepareSellTokens(
       [testFuruPool], 200n, chipnetTokenAddress, testUserWif, provider, userUtxos

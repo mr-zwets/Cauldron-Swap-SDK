@@ -225,11 +225,9 @@ try {
 `shortfallSats` is the amount that will make the transaction work, miner fee included. Everything else
 throws a plain `Error`, since those are programming mistakes rather than states a user can resolve.
 
-## Custom Arifacts
+## Raw Script & Custom Unlockers
 
-The Cauldron contract does not have a ready-to-go CashScript artifact, so custom artifacts were created to be able to use the CashScript SDK tooling.
-
-You can see the JSON artifacts in `src/artifact` and find an explanation of this in [docs/artifacts.md](docs/artifacts.md).
+The Cauldron contract is written in raw BCH Script rather than CashScript, so the SDK builds the 68-byte P2SH32 redeemScript directly and spends pools using CashScript custom `Unlocker`s (`src/contract.ts`). See [docs/contract.md](docs/contract.md) for details.
 
 ## Run the Tests
 

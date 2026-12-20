@@ -1,12 +1,12 @@
 import {
-  Contract,
   MockNetworkProvider,
   randomUtxo,
   type Utxo,
 } from 'cashscript';
 import { CauldronManager } from '../src/index.js';
 import { DEFAULT_FEE_RATE_SATS_PER_BYTE } from '../src/fees.js';
-import { cauldronArtifactWithPkh, convertPoolToUtxo } from '../src/utils.js';
+import { cauldronLockingBytecodeHex } from '../src/contract.js';
+import { convertPoolToUtxo } from '../src/utils.js';
 import type { CauldronActivePool } from '../src/interfaces.js';
 import { expectFeeRate } from './utils.js';
 
@@ -28,10 +28,8 @@ const testFuruPool: CauldronActivePool = {
 function setupProvider(pools: CauldronActivePool[], userInputs: Utxo[], network: 'mainnet' | 'chipnet' = 'mainnet') {
   const provider = new MockNetworkProvider();
   provider.network = network;
-  const options = { provider, contractType: 'p2sh32' as const };
   for (const pool of pools) {
-    const cauldronContract = new Contract(cauldronArtifactWithPkh(pool.owner_pkh), [], options);
-    provider.addUtxo(cauldronContract.address, convertPoolToUtxo(pool));
+    provider.addUtxo(cauldronLockingBytecodeHex(pool.owner_pkh), convertPoolToUtxo(pool));
   }
   for (const utxo of userInputs) {
     provider.addUtxo(testUserTokenAddress, utxo);
@@ -108,11 +106,11 @@ describe('CauldronManager transactions', () => {
   test('passes its network to pool creation, not the mainnet default', async () => {
     // the standalone prepareCreatePool defaults its network parameter to mainnet regardless of the
     // provider, so a chipnet contract address proves the manager passed its own network through
-    const provider = setupProvider([], [], 'chipnet')
-    const userUtxos = [
+    const provider = setupProvider([], [
       randomUtxo({ satoshis: 1_000_000n }),
       randomUtxo({ satoshis: 1000n, token: { category: testFuruPool.token_id, amount: 500n } }),
-    ]
+    ], 'chipnet')
+    const userUtxos = await provider.getUtxos(testUserTokenAddress)
     const cauldron = new CauldronManager({ provider })
 
     const { transactionBuilder, poolContractAddress } = await cauldron.prepareCreatePool(

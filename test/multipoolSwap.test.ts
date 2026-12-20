@@ -1,11 +1,11 @@
 import {
-  Contract,
   MockNetworkProvider,
   randomUtxo,
   type Utxo,
 } from 'cashscript';
 import { prepareBuyTokens, prepareSellTokens } from '../src/index.js';
-import { cauldronArtifactWithPkh, convertPoolToUtxo } from '../src/utils.js';
+import { cauldronLockingBytecodeHex } from '../src/contract.js';
+import { convertPoolToUtxo } from '../src/utils.js';
 import type { CauldronActivePool } from '../src/interfaces.js';
 import { expectFeeRate } from './utils.js';
 
@@ -47,11 +47,9 @@ const testPool3: CauldronActivePool = {
 function setupMultiPoolProvider(pools: CauldronActivePool[], userInputs: Utxo[]) {
   const provider = new MockNetworkProvider();
   provider.network = 'mainnet';
-  const options = { provider, contractType:'p2sh32' as const };
 
   for (const pool of pools) {
-    const cauldronContract = new Contract(cauldronArtifactWithPkh(pool.owner_pkh), [], options);
-    provider.addUtxo(cauldronContract.address, convertPoolToUtxo(pool));
+    provider.addUtxo(cauldronLockingBytecodeHex(pool.owner_pkh), convertPoolToUtxo(pool));
   }
 
   for (const utxo of userInputs) {

@@ -1,22 +1,9 @@
-import type { Artifact, Utxo } from 'cashscript';
+import type { SpendableUtxo, Utxo } from 'cashscript';
 import { decodeCashAddress } from '@bitauth/libauth';
-import cauldronSwapArtifact from './artifact/swap_artifact.json' with { type: 'json' };
-import cauldronManagePoolArtifact from './artifact/managepool_artifact.json' with { type: 'json' };
+import { cauldronLockingBytecodeHex } from './contract.js';
 import { type CauldronActivePool } from './interfaces.js';
 import { calculateFeePerUserInput } from './fees.js';
 import { InsufficientFundsError, InsufficientTokensError } from './errors.js';
-
-// The cauldronArtifact contains a template variable <withdraw_pkh>
-// which we need to replace with the actual pkh of the pool owner
-// There is a separate artifact for swapping and managing pools
-export function cauldronArtifactWithPkh(pkhHex:string, swapArtifact:boolean=true){
-  const cauldronArtifact = swapArtifact ? cauldronSwapArtifact : cauldronManagePoolArtifact;
-  const strigifiedCauldronArtifact = JSON.stringify(cauldronArtifact);
-  const constructedArtifact = JSON.parse(strigifiedCauldronArtifact.replace('<withdraw_pkh>', pkhHex)) as Artifact
-  // different contracts should have unique names
-  constructedArtifact.contractName = swapArtifact ? `CauldronSwap ${pkhHex}` : `CauldronManagePool ${pkhHex}`;
-  return constructedArtifact
-}
 
 export function validateTokenAddress(address:string):void {
   const decoded = decodeCashAddress(address)
@@ -37,8 +24,8 @@ export function validateTokenAddress(address:string):void {
  *   deliberately over-estimated fee reserve: coming up short of the reserve alone is not fatal, since the
  *   exact fee is settled afterwards from the serialized transaction size.
  */
-export function gatherBchUtxos(
-  userBchUtxos: Utxo[],
+export function gatherBchUtxos<T extends Utxo>(
+  userBchUtxos: T[],
   requiredAmountSats: bigint,
   feePerUserInput: bigint = calculateFeePerUserInput(),
   minimumAmountSats: bigint = requiredAmountSats,
@@ -46,7 +33,7 @@ export function gatherBchUtxos(
   // Sort in descending order (highest to lowest)
   userBchUtxos.sort((utxo1, utxo2) => Number(utxo2.satoshis) - Number(utxo1.satoshis))
 
-  const bchInputUtxos:Utxo[] = []
+  const bchInputUtxos:T[] = []
   let targetAmountSats = requiredAmountSats
   let userBchInputTotal = 0n
   for(const userBchUtxo of userBchUtxos){
@@ -67,11 +54,11 @@ export function gatherBchUtxos(
   return { userBchInputTotal, bchInputUtxos }
 }
 
-export function gatherTokenUtxos(userTokenUtxos: Utxo[], requiredAmountTokens: bigint){
+export function gatherTokenUtxos<T extends Utxo>(userTokenUtxos: T[], requiredAmountTokens: bigint){
   // Sort in descending order (highest to lowest)
   userTokenUtxos.sort((utxo1, utxo2) => Number(utxo2!.token!.amount) - Number(utxo1!.token!.amount))
 
-  const userTokenInputs:Utxo[] = []
+  const userTokenInputs:T[] = []
   let userTokenInputTotal = 0n
   for(const utxo of userTokenUtxos){
     if(userTokenInputTotal >= requiredAmountTokens) break
@@ -88,11 +75,12 @@ export function gatherTokenUtxos(userTokenUtxos: Utxo[], requiredAmountTokens: b
   return { userTokenInputTotal, userTokenInputs }
 }
 
-export function convertPoolToUtxo(pool: CauldronActivePool):Utxo{
+export function convertPoolToUtxo(pool: CauldronActivePool): SpendableUtxo {
   return {
     txid: pool.txid,
     vout: pool.tx_pos,
     satoshis: BigInt(pool.sats),
+    lockingBytecode: cauldronLockingBytecodeHex(pool.owner_pkh),
     token: {
       category: pool.token_id,
       amount: BigInt(pool.tokens)

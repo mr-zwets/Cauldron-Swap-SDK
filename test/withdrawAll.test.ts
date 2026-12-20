@@ -1,10 +1,9 @@
 import {
-  Contract,
   MockNetworkProvider,
-  randomUtxo,
 } from 'cashscript';
 import { prepareWithdrawAll } from '../src/index.js';
-import { cauldronArtifactWithPkh, convertPoolToUtxo } from '../src/utils.js';
+import { cauldronLockingBytecodeHex } from '../src/contract.js';
+import { convertPoolToUtxo } from '../src/utils.js';
 import type { CauldronActivePool } from '../src/interfaces.js';
 import { expectFeeRate } from './utils.js';
 
@@ -25,9 +24,7 @@ describe('prepareWithdrawAll', () => {
   test('should succeed and have valid fee rate', async() => {
     const provider = new MockNetworkProvider();
     provider.network = 'mainnet';
-    const options = { provider, contractType:'p2sh32' as const };
-    const cauldronContract = new Contract(cauldronArtifactWithPkh(testFuruPool.owner_pkh), [], options);
-    provider.addUtxo(cauldronContract.address, convertPoolToUtxo(testFuruPool))
+    provider.addUtxo(cauldronLockingBytecodeHex(testFuruPool.owner_pkh), convertPoolToUtxo(testFuruPool))
 
     const { transactionBuilder } = await prepareWithdrawAll(
       testFuruPool, testUserTokenAddress, testUserWif, provider
