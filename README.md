@@ -93,6 +93,42 @@ console.log(`Receive: ${totalSatsReceived} sats (${totalFees} fees), ${effective
 const txDetails = await transactionBuilder.send()
 ```
 
+## WalletConnect & WizardConnect (External / HD Signers)
+
+For browser wallets (WalletConnect, WizardConnect) or hardware signers where the SDK never holds a private key, use `prepareBuyTransaction` and `prepareSellTransaction` (available standalone and on `CauldronManager`). User inputs use placeholder P2PKH unlockers and are returned with their owning funding addresses in `userInputs`:
+
+```ts
+import { ElectrumNetworkProvider } from 'cashscript';
+import { CauldronManager, toUserAddressConfig } from "@mr-zwets/cauldron-swap-sdk"
+
+const cauldron = new CauldronManager({ provider: new ElectrumNetworkProvider('mainnet') })
+const pools = await cauldron.getCauldronPools(furuTokenId)
+
+// Single-address wallet (e.g. WalletConnect)
+const singleAddressConfig = toUserAddressConfig(userTokenAddress)
+
+// HD wallet (e.g. WizardConnect): fund from all scanned receive + change paths,
+// route BCH change / sell proceeds to changeAddress, and tokens to receiveAddress
+const hdAddressConfig = {
+  fundingAddresses: [...receiveAddresses, ...changeAddresses],
+  changeAddress: changeAddresses[0],
+  receiveAddress: receiveAddresses[0],
+}
+
+const {
+  decodedTransaction,
+  wcSourceOutputs,
+  userInputs,
+  totalSatsCost,
+  effectiveRate,
+} = await cauldron.prepareBuyTransaction(pools, 100_000n, hdAddressConfig)
+
+// Pass decodedTransaction + wcSourceOutputs to WalletConnect / WizardConnect,
+// using `userInputs` ({ inputIndex, address }[]) to map HD derivation paths.
+```
+
+Pre-fetched UTXOs can be passed as `TaggedUtxo[]` (`{ utxo, sourceAddress }`) to skip internal UTXO fetches. For single-key local signing or testing, `signPreparedTransaction(transactionBuilder, signatureTemplate)` replaces all placeholder unlockers in place.
+
 ## Rate-Targeted Trading
 
 Two helpers let you query how much liquidity is available at a given price — useful for limit-order-style UIs:

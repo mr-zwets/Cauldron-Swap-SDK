@@ -1,9 +1,14 @@
 import {
   MockNetworkProvider,
   randomUtxo,
+  SignatureTemplate,
   type Utxo,
 } from 'cashscript';
-import { CauldronManager } from '../src/index.js';
+import {
+  CauldronManager,
+  signPreparedTransaction,
+  toUserAddressConfig,
+} from '../src/index.js';
 import { DEFAULT_FEE_RATE_SATS_PER_BYTE } from '../src/fees.js';
 import { cauldronLockingBytecodeHex } from '../src/contract.js';
 import { convertPoolToUtxo } from '../src/utils.js';
@@ -118,5 +123,26 @@ describe('CauldronManager transactions', () => {
     )
     expect(poolContractAddress.startsWith('bchtest:')).toBe(true)
     expectFeeRate(transactionBuilder)
+  })
+
+  test('applies its provider and fee rate to WalletConnect buy and sell transactions', async () => {
+    const provider = setupProvider([testFuruPool], [
+      randomUtxo({ satoshis: 100_000_000n }),
+      randomUtxo({ satoshis: 1000n, token: { category: testFuruPool.token_id, amount: 500n } }),
+    ])
+    const cauldron = new CauldronManager({ provider, feeRateSatsPerByte: 2 })
+    const userAddressConfig = toUserAddressConfig(testUserTokenAddress)
+
+    const buyResult = await cauldron.prepareBuyTransaction([testFuruPool], 100n, userAddressConfig)
+    expect(buyResult.userInputs).toEqual([{ inputIndex: 1, address: testUserTokenAddress }])
+    expectFeeRate(buyResult.transactionBuilder, 2)
+    signPreparedTransaction(buyResult.transactionBuilder, new SignatureTemplate(testUserWif))
+    expect(() => buyResult.transactionBuilder.debug()).not.toThrow()
+
+    const sellResult = await cauldron.prepareSellTransaction([testFuruPool], 100n, userAddressConfig)
+    expect(sellResult.userInputs).toEqual([{ inputIndex: 1, address: testUserTokenAddress }])
+    expectFeeRate(sellResult.transactionBuilder, 2)
+    signPreparedTransaction(sellResult.transactionBuilder, new SignatureTemplate(testUserWif))
+    expect(() => sellResult.transactionBuilder.debug()).not.toThrow()
   })
 })

@@ -26,13 +26,14 @@ pnpm test -- --run test/swap.test.ts  # run a single test file
 ### Key modules
 
 - `src/index.ts` — Barrel re-exporting the public API, nothing else
-- `src/transactions.ts` — `prepareBuyTokens`, `prepareSellTokens`, `prepareWithdrawAll`, `prepareCreatePool`
+- `src/transactions.ts` — `prepareBuyTokens`, `prepareBuyTransaction`, `prepareSellTokens`, `prepareSellTransaction`, `prepareWithdrawAll`, `prepareCreatePool`
+- `src/signing.ts` — WalletConnect / WizardConnect HD signing plumbing (`toUserAddressConfig`, `signPreparedTransaction`, plus internal UTXO indexing and placeholder input helpers)
 - `src/indexer.ts` — `getCauldronPools` and the indexer URLs
 - `src/cauldronManager.ts` — `CauldronManager`, which binds a provider and fee rate and forwards to the functions above
 - `src/multipool.ts` — Pure bigint math module for optimal trade splitting across multiple pools. Exports `computeOptimalBuy`, `computeOptimalSell`, rate-targeted helpers (`computeBuyAmountBelowRate`, `computeSellAmountAboveRate`), price-impact helpers (`bestMarginalBuyRate`, `bestMarginalSellRate`, `computeEffectiveBuyImpact`/`Sell`, `computeMarginalBuyImpact`/`Sell`), and math utilities (`isqrt`, `ceilDiv`, `calcBuyFromPool`, `calcSellToPool`)
 - `src/contract.ts` — Builds the 68-byte raw BCH Script Cauldron redeemScript for a given `owner_pkh`, derives its P2SH32 `lockingBytecode` and token address, and provides CashScript `0.14.1` custom `Unlocker`s (`createCauldronSwapUnlocker`, `createCauldronManagePoolUnlocker`) (see `docs/contract.md`)
 - `src/utils.ts` — `convertPoolToUtxo()` adapts pool data to CashScript `SpendableUtxo` format (including P2SH32 `lockingBytecode`); `validateTokenAddress()` validates CashAddress is token-aware; `gatherBchUtxos()` / `gatherTokenUtxos()` for UTXO selection
-- `src/interfaces.ts` — `CauldronActivePool`, `PoolAllocation` and `CauldronNetwork` type definitions
+- `src/interfaces.ts` — `CauldronActivePool`, `PoolAllocation`, `CauldronNetwork`, `UserAddressConfig`, `UserInputRef`, `TaggedUtxo`, and `Prepare*TransactionResult` type definitions
 - `src/fees.ts` / `src/errors.ts` — Fee rate handling and the typed funding errors
 
 ### Custom unlockers
@@ -61,7 +62,7 @@ Both pair with `bestMarginalBuyRate(pools)` / `bestMarginalSellRate(pools)`, whi
 
 ### Transaction building
 
-All prepare functions (`prepareBuyTokens`, `prepareSellTokens`, `prepareWithdrawAll`, `prepareCreatePool`) return `{ transactionBuilder, inputUtxos }` instead of broadcasting directly. Consumers call `.send()` on the builder to broadcast, or `.build()` to get the raw hex. Use `transactionBuilder.calculateTransactionFee()` for the fee and fee rate.
+All local-signer prepare functions (`prepareBuyTokens`, `prepareSellTokens`, `prepareWithdrawAll`, `prepareCreatePool`) return `{ transactionBuilder, inputUtxos }` instead of broadcasting directly; `prepareBuyTransaction` and `prepareSellTransaction` build placeholder-unlocked WalletConnect / WizardConnect drafts returning `{ decodedTransaction, wcSourceOutputs, transactionBuilder, userInputs, inputUtxos, ... }`. Consumers call `.send()` on a signed builder to broadcast, or `.build()` to get the raw hex. Use `transactionBuilder.calculateTransactionFee()` for the fee and fee rate.
 
 Transactions use CashScript's `TransactionBuilder` (not the contract's higher-level `.functions` API) to manually compose inputs/outputs with `maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE`. Contracts use `p2sh32` address type. The swap fee is 0.3% (calculated differently for buys vs sells to match the on-chain contract).
 
