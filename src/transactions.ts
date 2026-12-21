@@ -61,7 +61,6 @@ function buildCauldronInputsOutputs(
       ? ceilDiv(tradeValue * 3n, 997n)
       : tradeValue * 3n / 1000n
     const newSats = newSatsExclFee + feeAmount
-    const newTokensOutput = ceilDiv(poolConstantK, newSatsExclFee)
 
     if (direction === 'sell') {
       totalUserReceive += tradeValue - feeAmount
@@ -73,7 +72,7 @@ function buildCauldronInputsOutputs(
       amount: newSats,
       token: {
         category: pool.token_id,
-        amount: newTokensOutput,
+        amount: newTokens,
       },
     });
   }

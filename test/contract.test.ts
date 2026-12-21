@@ -10,16 +10,15 @@ import {
   buildCauldronRedeemScript,
   cauldronLockingBytecodeHex,
   cauldronPoolTokenAddress,
+  convertPoolToUtxo,
   createCauldronManagePoolUnlocker,
-} from '../src/contract.js';
-import {
   prepareBuyTokens,
   prepareCreatePool,
   prepareSellTokens,
   prepareWithdrawAll,
 } from '../src/index.js';
-import { convertPoolToUtxo } from '../src/utils.js';
 import type { CauldronActivePool } from '../src/interfaces.js';
+import { expectFeeRate } from './utils.js';
 
 const testUserTokenAddress = 'bitcoincash:zps99uejnueu4dsv0dd2m9u9uzxntg66nymvueqaan';
 const testUserWif = 'KxjDY9xhYKGGCygpxUBpCp3QUBqY8kmUf2F1TE1P2Wr3eYuNWwjD';
@@ -126,5 +125,47 @@ describe('Cauldron raw script & custom unlockers', () => {
 
     expect(() => tx.debug()).not.toThrow();
     await expect(tx.send()).resolves.toMatchObject({ txid: expect.any(String) });
+  });
+
+  test('sub-sat 6-decimal token buy and sell report accurate effectiveRate and pass VM validation', async () => {
+    // 6-decimal stablecoin pool at 0.2 sats/base-unit (100 BCH vs 50,000 PUSD)
+    const subSatPool: CauldronActivePool = {
+      ...testFuruPool,
+      sats: 10_000_000_000,
+      tokens: 50_000_000_000,
+    };
+
+    const buyProvider = new MockNetworkProvider();
+    buyProvider.network = 'mainnet';
+    buyProvider.addUtxo(cauldronLockingBytecodeHex(subSatPool.owner_pkh), convertPoolToUtxo(subSatPool));
+    buyProvider.addUtxo(testUserTokenAddress, randomUtxo({ satoshis: 10_000_000n }));
+
+    const buyRes = await prepareBuyTokens(
+      [subSatPool], 1_000_000n, testUserTokenAddress, testUserWif, buyProvider,
+    );
+    expect(buyRes.effectiveRate).toBeGreaterThan(0.2);
+    expect(buyRes.effectiveRate).toBeLessThan(0.202);
+    expect(buyRes.effectivePricePerToken).toBe(0n);
+    expect(() => buyRes.transactionBuilder.debug()).not.toThrow();
+    expectFeeRate(buyRes.transactionBuilder);
+    await expect(buyRes.transactionBuilder.send()).resolves.toMatchObject({ txid: expect.any(String) });
+
+    const sellProvider = new MockNetworkProvider();
+    sellProvider.network = 'mainnet';
+    sellProvider.addUtxo(cauldronLockingBytecodeHex(subSatPool.owner_pkh), convertPoolToUtxo(subSatPool));
+    sellProvider.addUtxo(
+      testUserTokenAddress,
+      randomUtxo({ satoshis: 1000n, token: { category: subSatPool.token_id, amount: 5_000_000n } }),
+    );
+
+    const sellRes = await prepareSellTokens(
+      [subSatPool], 1_000_000n, testUserTokenAddress, testUserWif, sellProvider,
+    );
+    expect(sellRes.effectiveRate).toBeGreaterThan(0.198);
+    expect(sellRes.effectiveRate).toBeLessThan(0.2);
+    expect(sellRes.effectivePricePerToken).toBe(0n);
+    expect(() => sellRes.transactionBuilder.debug()).not.toThrow();
+    expectFeeRate(sellRes.transactionBuilder);
+    await expect(sellRes.transactionBuilder.send()).resolves.toMatchObject({ txid: expect.any(String) });
   });
 });

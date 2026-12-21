@@ -377,6 +377,24 @@ describe('computeBuyAmountBelowRate', () => {
     expect(withFees).toBe(computeBuyAmountBelowRate([pool], { sats: 3n, tokens: 1n }));
   });
 
+  test('includeFees=false handles exact perfect-square boundary without extra ceiling', () => {
+    // K = 100M * 1M = 1e14; at rate = 400, K / 400 = 25e10 = 500_000^2 (exact square)
+    const pool = makePool(100_000_000, 1_000_000);
+    expect(computeBuyAmountBelowRate([pool], 400n, false)).toBe(500_000n);
+    expect(computeBuyAmountBelowRate([pool], 400, false)).toBe(500_000n);
+    expect(computeBuyAmountBelowRate([pool], { sats: 400n, tokens: 1n }, false)).toBe(500_000n);
+  });
+
+  test('supports integer and large number rates (>= 1) matching bigint exactly', () => {
+    const pool = makePool(100_000_000, 1_000_000);
+    expect(computeBuyAmountBelowRate([pool], 200)).toBe(computeBuyAmountBelowRate([pool], 200n));
+    expect(computeBuyAmountBelowRate([pool], 200, false)).toBe(computeBuyAmountBelowRate([pool], 200n, false));
+    // Very large number rate exercises high positive binary64 exponent without overflowing
+    expect(computeBuyAmountBelowRate([pool], 1e20, false)).toBe(BigInt(pool.tokens) - 1n);
+    // Tiny subnormal number rate returns 0 cleanly without throwing
+    expect(computeBuyAmountBelowRate([pool], 1e-310)).toBe(0n);
+  });
+
   test('composes directly with bestMarginalBuyRate()', () => {
     const pool = makePool(10_000_000_000, 50_000_000_000); // 0.2 sats/token
     const spot = bestMarginalBuyRate([pool])!;
@@ -474,6 +492,13 @@ describe('computeSellAmountAboveRate', () => {
     // Feeds cleanly into computeOptimalSell
     const allocations = computeOptimalSell([pool], rationalAmount, 0n);
     expect(allocations[0].demandAmount).toBe(rationalAmount);
+
+    // Integer number rate >= 1 matches bigint exactly and composes with bestMarginalSellRate()
+    const bigPool = makePool(100_000_000, 1_000_000);
+    expect(computeSellAmountAboveRate([bigPool], 50)).toBe(computeSellAmountAboveRate([bigPool], 50n));
+    const spot = bestMarginalSellRate([pool])!;
+    expect(computeSellAmountAboveRate([pool], spot)).toBe(0n);
+    expect(computeSellAmountAboveRate([pool], spot * 0.95) > 0n).toBe(true);
   });
 
   test('throws on invalid inputs', () => {
