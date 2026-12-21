@@ -562,7 +562,7 @@ export function computeOptimalBuy(
     let changed = true;
     while (changed && allocations.length > 1) {
       changed = false;
-      allocations.sort((a, b) => Number(a.demand - b.demand));
+      allocations.sort((a, b) => (a.demand < b.demand ? -1 : a.demand > b.demand ? 1 : 0));
 
       const smallest = allocations[0];
       if (smallest.demand <= 0n) {
@@ -594,7 +594,7 @@ export function computeOptimalBuy(
 
   // Hard cap: limit pools to stay within tx size limits
   if (allocations.length > maxPools) {
-    allocations.sort((a, b) => Number(b.demand - a.demand));
+    allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
     const cappedPools = allocations.slice(0, maxPools).map(allocation => allocation.pool);
     allocations = solveBuyAllocations(cappedPools, totalTokensToBuy);
   }
@@ -624,7 +624,7 @@ export function computeOptimalSell(
     let changed = true;
     while (changed && allocations.length > 1) {
       changed = false;
-      allocations.sort((a, b) => Number(a.demand - b.demand));
+      allocations.sort((a, b) => (a.demand < b.demand ? -1 : a.demand > b.demand ? 1 : 0));
 
       const smallest = allocations[0];
       if (smallest.demand <= 0n) {
@@ -656,7 +656,7 @@ export function computeOptimalSell(
 
   // Hard cap: limit pools to stay within tx size limits
   if (allocations.length > maxPools) {
-    allocations.sort((a, b) => Number(b.demand - a.demand));
+    allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
     const cappedPools = allocations.slice(0, maxPools).map(allocation => allocation.pool);
     allocations = solveSellAllocations(cappedPools, totalTokensToSell);
   }

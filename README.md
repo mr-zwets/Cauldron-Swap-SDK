@@ -29,6 +29,7 @@ import { userTokenAddress, signer } from "./config"
 const cauldron = new CauldronManager({
   provider: new ElectrumNetworkProvider('mainnet'),
   feeRateSatsPerByte: 2,  // optional, defaults to 1.2
+  // indexerUrl: 'https://indexer.cauldron.quest/cauldron', // optional override (defaults to indexer.riften.net)
 })
 
 const cauldronPools = await cauldron.getCauldronPools(tokenId)

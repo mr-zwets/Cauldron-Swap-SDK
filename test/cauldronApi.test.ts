@@ -1,6 +1,12 @@
-import { getCauldronPools } from '../src/index.js';
+import { vi } from 'vitest';
+import { CAULDRON_INDEXER_URLS, CauldronManager, getCauldronPools } from '../src/index.js';
+import { MockNetworkProvider } from 'cashscript';
 
 describe('Cauldron API Test', () => {
+  it('defaults mainnet indexer to indexer.riften.net', () => {
+    expect(CAULDRON_INDEXER_URLS.mainnet).toBe('https://indexer.riften.net/cauldron');
+  });
+
   it('Get Active Furu pools', async() => {
     const furuTokenId = "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea"
     const cauldronPools = await getCauldronPools(furuTokenId)
@@ -13,5 +19,45 @@ describe('Cauldron API Test', () => {
     const cauldronPools = await getCauldronPools(chipnetTokenId, 'chipnet')
 
     expect(Array.isArray(cauldronPools)).toBe(true)
+  });
+
+  it('uses custom indexerUrl override and strips trailing slashes', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ active: [] }), { status: 200 }),
+    );
+    try {
+      const pools = await getCauldronPools('abcd', 'mainnet', 'https://custom.example/cauldron///');
+      expect(pools).toEqual([]);
+      expect(fetchSpy).toHaveBeenCalledWith('https://custom.example/cauldron/pool/active?token=abcd');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('throws descriptive error on non-OK HTTP response', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('Bad Gateway', { status: 502, statusText: 'Bad Gateway' }),
+    );
+    try {
+      await expect(getCauldronPools('abcd', 'mainnet', 'https://custom.example/cauldron'))
+        .rejects.toThrow(/502 Bad Gateway/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('forwards custom indexerUrl from CauldronManager', async () => {
+    const provider = new MockNetworkProvider();
+    provider.network = 'mainnet';
+    const manager = new CauldronManager({ provider, indexerUrl: 'https://my-indexer.example/cauldron/' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ active: [] }), { status: 200 }),
+    );
+    try {
+      await manager.getCauldronPools('deadbeef');
+      expect(fetchSpy).toHaveBeenCalledWith('https://my-indexer.example/cauldron/pool/active?token=deadbeef');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

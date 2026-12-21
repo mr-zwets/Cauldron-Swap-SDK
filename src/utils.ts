@@ -31,7 +31,7 @@ export function gatherBchUtxos<T extends Utxo>(
   minimumAmountSats: bigint = requiredAmountSats,
 ){
   // Sort in descending order (highest to lowest)
-  userBchUtxos.sort((utxo1, utxo2) => Number(utxo2.satoshis) - Number(utxo1.satoshis))
+  userBchUtxos.sort((utxo1, utxo2) => (utxo2.satoshis > utxo1.satoshis ? 1 : utxo2.satoshis < utxo1.satoshis ? -1 : 0))
 
   const bchInputUtxos:T[] = []
   let targetAmountSats = requiredAmountSats
@@ -56,7 +56,11 @@ export function gatherBchUtxos<T extends Utxo>(
 
 export function gatherTokenUtxos<T extends Utxo>(userTokenUtxos: T[], requiredAmountTokens: bigint){
   // Sort in descending order (highest to lowest)
-  userTokenUtxos.sort((utxo1, utxo2) => Number(utxo2!.token!.amount) - Number(utxo1!.token!.amount))
+  userTokenUtxos.sort((utxo1, utxo2) => {
+    const a = utxo1!.token!.amount
+    const b = utxo2!.token!.amount
+    return b > a ? 1 : b < a ? -1 : 0
+  })
 
   const userTokenInputs:T[] = []
   let userTokenInputTotal = 0n

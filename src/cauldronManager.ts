@@ -22,6 +22,8 @@ export interface CauldronManagerConfig {
   provider: NetworkProvider;
   /** Miner fee rate every prepared transaction targets. Defaults to 1.2 sats/byte. */
   feeRateSatsPerByte?: number;
+  /** Optional base URL overriding the default Cauldron indexer for the provider's network. */
+  indexerUrl?: string;
 }
 
 /**
@@ -33,16 +35,18 @@ export class CauldronManager {
   provider: NetworkProvider;
   feeRateSatsPerByte: number;
   network: CauldronNetwork;
+  indexerUrl?: string;
 
   constructor(config:CauldronManagerConfig){
     this.provider = config.provider
     this.network = toCauldronNetwork(config.provider.network)
     this.feeRateSatsPerByte = config.feeRateSatsPerByte ?? DEFAULT_FEE_RATE_SATS_PER_BYTE
+    this.indexerUrl = config.indexerUrl?.replace(/\/+$/, '')
     assertValidFeeRate(this.feeRateSatsPerByte)
   }
 
   getCauldronPools(tokenId:string){
-    return getCauldronPools(tokenId, this.network)
+    return getCauldronPools(tokenId, this.network, this.indexerUrl)
   }
 
   prepareBuyTokens(
