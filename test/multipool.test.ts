@@ -327,14 +327,62 @@ describe('computeBuyAmountBelowRate', () => {
   });
 
   test('includeFees=false matches raw AMM math', () => {
-    // Without fees, tokensAtLimit = isqrt(K / rate)
+    // Without fees, tokensAtLimit = ceil(sqrt(K / rate)) so K / tokensAtLimit^2 <= rate
     const pool = makePool(100_000_000, 1_000_000);
     const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
     const rate = 200n;
-    const expectedTokensAtLimit = isqrt(poolConstantK / rate);
+    let expectedTokensAtLimit = isqrt(poolConstantK / rate);
+    if (expectedTokensAtLimit * expectedTokensAtLimit * rate < poolConstantK) {
+      expectedTokensAtLimit += 1n;
+    }
     const expectedAmount = BigInt(pool.tokens) - expectedTokensAtLimit;
     const amount = computeBuyAmountBelowRate([pool], rate, false);
     expect(amount).toBe(expectedAmount);
+    // Remaining marginal rate stays <= rate, while buying 1 more base unit would exceed rate
+    expect(poolConstantK <= expectedTokensAtLimit * expectedTokensAtLimit * rate).toBe(true);
+    expect(poolConstantK > (expectedTokensAtLimit - 1n) * (expectedTokensAtLimit - 1n) * rate).toBe(true);
+  });
+
+  test('supports exact rational and number rates below 1 sat/token (6- and 8-decimal tokens)', () => {
+    // 6-decimal stablecoin pool at ~0.19 sats/base-unit (100 BCH = 10B sats, 52,631.578947 PUSD)
+    const pool = makePool(10_000_000_000, 52_631_578_947);
+    // Target peg at $500/BCH: 10_000 / 50_000 = 0.2 sats/base-unit
+    const rationalAmount = computeBuyAmountBelowRate([pool], { sats: 10_000n, tokens: 50_000n });
+    const numberAmount = computeBuyAmountBelowRate([pool], 0.2);
+
+    expect(rationalAmount > 0n).toBe(true);
+    expect(rationalAmount < BigInt(pool.tokens)).toBe(true);
+    // 0.2 in IEEE-754 matches 1/5 to ~16 significant digits
+    const diff = rationalAmount > numberAmount ? rationalAmount - numberAmount : numberAmount - rationalAmount;
+    expect(diff <= 1n).toBe(true);
+
+    // Works with computeOptimalBuy and preserves the marginal rate ceiling
+    const allocations = computeOptimalBuy([pool], rationalAmount, 0n);
+    expect(allocations[0].demandAmount).toBe(rationalAmount);
+
+    // 8-decimal token at 0.001 sats/base-unit buying up to 0.002 sats/base-unit
+    const pool8 = makePool(1_000_000_000, 1_000_000_000_000);
+    const amount8 = computeBuyAmountBelowRate([pool8], { sats: 2n, tokens: 1000n }, false);
+    expect(amount8 > 0n).toBe(true);
+    expect(computeBuyAmountBelowRate([pool8], 0.002, false)).toBe(amount8);
+  });
+
+  test('fee-inclusive adjustment stays accurate for low integer bigint rates', () => {
+    const pool = makePool(20_000_000, 10_000_000); // 2 sats/token
+    const withFees = computeBuyAmountBelowRate([pool], 3n);
+    const withoutFees = computeBuyAmountBelowRate([pool], 3n, false);
+    expect(withFees > 0n).toBe(true);
+    expect(withoutFees > withFees).toBe(true);
+    // Matches exact rational { sats: 3n, tokens: 1n }
+    expect(withFees).toBe(computeBuyAmountBelowRate([pool], { sats: 3n, tokens: 1n }));
+  });
+
+  test('composes directly with bestMarginalBuyRate()', () => {
+    const pool = makePool(10_000_000_000, 50_000_000_000); // 0.2 sats/token
+    const spot = bestMarginalBuyRate([pool])!;
+    // Buying up to 1.05x spot must return positive tokens; at spot with fees returns 0
+    expect(computeBuyAmountBelowRate([pool], spot)).toBe(0n);
+    expect(computeBuyAmountBelowRate([pool], spot * 1.05) > 0n).toBe(true);
   });
 
   test('throws on invalid inputs', () => {
@@ -342,6 +390,12 @@ describe('computeBuyAmountBelowRate', () => {
     const pool = makePool(100_000_000, 1_000_000);
     expect(() => computeBuyAmountBelowRate([pool], 0n)).toThrow(/must be positive/);
     expect(() => computeBuyAmountBelowRate([pool], -1n)).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], 0)).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], -0.2)).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], Number.NaN)).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], Number.POSITIVE_INFINITY)).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], { sats: 0n, tokens: 10n })).toThrow(/must be positive/);
+    expect(() => computeBuyAmountBelowRate([pool], { sats: 10n, tokens: 0n })).toThrow(/must be positive/);
   });
 });
 
@@ -388,13 +442,13 @@ describe('computeSellAmountAboveRate', () => {
     }
   });
 
-  test('fee-inclusive returns less than fee-exclusive', () => {
-    // Rate must be large enough (>=998) for the 0.3% integer adjustment to produce
-    // a different value after bigint division: rate * 1000 / 997 != rate
-    const pool = makePool(10_000_000_000, 1_000_000);
-    const withFees = computeSellAmountAboveRate([pool], 5000n);
-    const withoutFees = computeSellAmountAboveRate([pool], 5000n, false);
+  test('fee-inclusive returns less than fee-exclusive (including low integer rates)', () => {
+    const pool = makePool(100_000_000, 1_000_000); // 100 sats/token
+    const withFees = computeSellAmountAboveRate([pool], 50n);
+    const withoutFees = computeSellAmountAboveRate([pool], 50n, false);
+    expect(withFees > 0n).toBe(true);
     expect(withoutFees > withFees).toBe(true);
+    expect(withFees).toBe(computeSellAmountAboveRate([pool], { sats: 50n, tokens: 1n }));
   });
 
   test('includeFees=false matches raw AMM math', () => {
@@ -407,10 +461,28 @@ describe('computeSellAmountAboveRate', () => {
     expect(amount).toBe(expectedAmount);
   });
 
+  test('supports exact rational and number rates below 1 sat/token', () => {
+    // 6-decimal stablecoin pool at ~0.21 sats/base-unit (above $1 peg of 0.2 sats/base-unit)
+    const pool = makePool(10_500_000_000, 50_000_000_000);
+    const rationalAmount = computeSellAmountAboveRate([pool], { sats: 10_000n, tokens: 50_000n });
+    const numberAmount = computeSellAmountAboveRate([pool], 0.2);
+
+    expect(rationalAmount > 0n).toBe(true);
+    const diff = rationalAmount > numberAmount ? rationalAmount - numberAmount : numberAmount - rationalAmount;
+    expect(diff <= 1n).toBe(true);
+
+    // Feeds cleanly into computeOptimalSell
+    const allocations = computeOptimalSell([pool], rationalAmount, 0n);
+    expect(allocations[0].demandAmount).toBe(rationalAmount);
+  });
+
   test('throws on invalid inputs', () => {
     expect(() => computeSellAmountAboveRate([], 100n)).toThrow(/No pools provided/);
     const pool = makePool(100_000_000, 1_000_000);
     expect(() => computeSellAmountAboveRate([pool], 0n)).toThrow(/must be positive/);
+    expect(() => computeSellAmountAboveRate([pool], 0)).toThrow(/must be positive/);
+    expect(() => computeSellAmountAboveRate([pool], Number.NaN)).toThrow(/must be positive/);
+    expect(() => computeSellAmountAboveRate([pool], { sats: -1n, tokens: 10n })).toThrow(/must be positive/);
   });
 });
 

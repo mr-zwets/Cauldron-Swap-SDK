@@ -434,29 +434,78 @@ export function computeMarginalSellImpact(
 }
 
 /**
+ * Price expressed in satoshis per token base unit.
+ *
+ * Accepts:
+ * - `bigint`: integer sats per base unit (e.g. `150n`)
+ * - `{ sats: bigint; tokens: bigint }`: exact rational rate (`sats / tokens`), ideal for
+ *   high-decimal tokens where 1 base unit is worth less than 1 satoshi (e.g. 6-decimal stablecoins)
+ * - `number`: finite positive sats per base unit (matches `bestMarginalBuyRate` / `bestMarginalSellRate`)
+ */
+export type SatsPerTokenRate = bigint | number | { sats: bigint; tokens: bigint };
+
+function numberToRational(value: number): { sats: bigint; tokens: bigint } {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value, false);
+  const bits = view.getBigUint64(0, false);
+  const biasedExp = Number((bits >> 52n) & 0x7ffn);
+  const frac = bits & ((1n << 52n) - 1n);
+
+  let mantissa = biasedExp === 0 ? frac : (1n << 52n) + frac;
+  let exp = biasedExp === 0 ? -1074 : biasedExp - 1075;
+
+  while ((mantissa & 1n) === 0n) {
+    mantissa >>= 1n;
+    exp += 1;
+  }
+
+  return exp >= 0
+    ? { sats: mantissa << BigInt(exp), tokens: 1n }
+    : { sats: mantissa, tokens: 1n << BigInt(-exp) };
+}
+
+function normalizeRate(rate: SatsPerTokenRate, label: string): { sats: bigint; tokens: bigint } {
+  if (typeof rate === 'bigint') {
+    if (rate <= 0n) throw new Error(`${label} must be positive`);
+    return { sats: rate, tokens: 1n };
+  }
+  if (typeof rate === 'number') {
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error(`${label} must be positive`);
+    return numberToRational(rate);
+  }
+  if (rate.sats <= 0n || rate.tokens <= 0n) {
+    throw new Error(`${label} must be positive`);
+  }
+  return rate;
+}
+
+/**
  * Max tokens buyable across `pools` before the marginal price exceeds `maxSatsPerToken`.
  */
 export function computeBuyAmountBelowRate(
   pools: CauldronActivePool[],
-  maxSatsPerToken: bigint,
+  maxSatsPerToken: SatsPerTokenRate,
   includeFees: boolean = true
 ): bigint {
   if (pools.length === 0) throw new Error('No pools provided');
-  if (maxSatsPerToken <= 0n) throw new Error('maxSatsPerToken must be positive');
+  const { sats, tokens: rateTokens } = normalizeRate(maxSatsPerToken, 'maxSatsPerToken');
 
   // The 0.3% fee makes the effective rate 1.003x the raw AMM rate.
-  // To find the amount where the effective (fee-inclusive) rate equals the limit,
-  // we solve at the fee-adjusted raw rate: maxSatsPerToken * 1000 / 1003.
-  let effectiveRate = maxSatsPerToken;
-  if (includeFees) {
-    effectiveRate = maxSatsPerToken * 1000n / 1003n;
-  }
+  // Solve at the fee-adjusted raw rate: (sats / rateTokens) * (1000 / 1003)
+  // without truncating small or sub-sat rates before taking the square root.
+  const numEff = includeFees ? sats * 1000n : sats;
+  const denEff = includeFees ? rateTokens * 1003n : rateTokens;
 
   let totalAmount = 0n;
   for (const pool of pools) {
     const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
     const tokens = BigInt(pool.tokens);
-    const tokensAtLimit = isqrt(poolConstantK / effectiveRate);
+    const target = poolConstantK * denEff;
+    let tokensAtLimit = isqrt(target / numEff);
+    // Ceiling so remaining marginal rate K / tokensAtLimit^2 never exceeds the limit
+    if (tokensAtLimit * tokensAtLimit * numEff < target) {
+      tokensAtLimit += 1n;
+    }
     if (tokensAtLimit < tokens) {
       totalAmount += tokens - tokensAtLimit;
     }
@@ -469,25 +518,24 @@ export function computeBuyAmountBelowRate(
  */
 export function computeSellAmountAboveRate(
   pools: CauldronActivePool[],
-  minSatsPerToken: bigint,
+  minSatsPerToken: SatsPerTokenRate,
   includeFees: boolean = true
 ): bigint {
   if (pools.length === 0) throw new Error('No pools provided');
-  if (minSatsPerToken <= 0n) throw new Error('minSatsPerToken must be positive');
+  const { sats, tokens: rateTokens } = normalizeRate(minSatsPerToken, 'minSatsPerToken');
 
   // The 0.3% fee means the user receives 0.997x the raw AMM rate.
-  // To find the amount where the effective (fee-inclusive) rate equals the limit,
-  // we solve at the fee-adjusted raw rate: minSatsPerToken * 1000 / 997.
-  let effectiveRate = minSatsPerToken;
-  if (includeFees) {
-    effectiveRate = minSatsPerToken * 1000n / 997n;
-  }
+  // Solve at the fee-adjusted raw rate: (sats / rateTokens) * (1000 / 997)
+  // without truncating small or sub-sat rates before taking the square root.
+  const numEff = includeFees ? sats * 1000n : sats;
+  const denEff = includeFees ? rateTokens * 997n : rateTokens;
 
   let totalAmount = 0n;
   for (const pool of pools) {
     const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
     const tokens = BigInt(pool.tokens);
-    const tokensAtLimit = isqrt(poolConstantK / effectiveRate);
+    // Floor so remaining marginal rate K / tokensAtLimit^2 stays at or above the limit
+    const tokensAtLimit = isqrt((poolConstantK * denEff) / numEff);
     if (tokensAtLimit > tokens) {
       totalAmount += tokensAtLimit - tokens;
     }

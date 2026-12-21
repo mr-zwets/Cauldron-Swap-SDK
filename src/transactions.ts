@@ -144,7 +144,15 @@ export async function prepareBuyTokens(
   // all input utxos for external fee calculation
   const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...bchInputUtxos]
   const totalFees = allocations.reduce((sum, allocation) => sum + allocation.feeAmount, 0n)
-  return { transactionBuilder, inputUtxos, totalSatsCost: totalSupply, totalFees, effectivePricePerToken: totalSupply / amountToBuy }
+  return {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsCost: totalSupply,
+    totalFees,
+    effectiveRate: Number(totalSupply) / Number(amountToBuy),
+    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsCost` / `amountToBuy`. */
+    effectivePricePerToken: totalSupply / amountToBuy,
+  }
 }
 
 /**
@@ -225,7 +233,15 @@ export async function prepareSellTokens(
   // all input utxos for external fee calculation
   const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...userTokenInputs, ...bchInputUtxos]
   const totalFees = allocations.reduce((sum, allocation) => sum + allocation.feeAmount, 0n)
-  return { transactionBuilder, inputUtxos, totalSatsReceived: totalUserReceive, totalFees, effectivePricePerToken: totalUserReceive / amountToSell }
+  return {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsReceived: totalUserReceive,
+    totalFees,
+    effectiveRate: Number(totalUserReceive) / Number(amountToSell),
+    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsReceived` / `amountToSell`. */
+    effectivePricePerToken: totalUserReceive / amountToSell,
+  }
 }
 
 /**
