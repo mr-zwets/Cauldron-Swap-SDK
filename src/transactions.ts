@@ -9,7 +9,14 @@ import {
   type Unlocker,
 } from 'cashscript';
 import { binToHex, hash160, encodeCashAddress, CashAddressType, CashAddressNetworkPrefix } from '@bitauth/libauth'
-import type { CauldronActivePool, CauldronNetwork } from './interfaces.js';
+import type {
+  CauldronActivePool,
+  CauldronNetwork,
+  PrepareBuyTransactionResult,
+  PrepareSellTransactionResult,
+  TaggedUtxo,
+  UserAddressConfig,
+} from './interfaces.js';
 import {
   cauldronPoolTokenAddress,
   createCauldronManagePoolUnlocker,
@@ -25,6 +32,12 @@ import {
   calculateSelectionFeeReserve,
   DEFAULT_FEE_RATE_SATS_PER_BYTE,
 } from './fees.js';
+import {
+  addHdUserInputs,
+  resolveUserUtxos,
+  toUserAddressConfig,
+  validateUserAddressConfig,
+} from './signing.js';
 
 function buildCauldronInputsOutputs(
   allocations: { pool: CauldronActivePool; demandAmount: bigint }[],
@@ -80,31 +93,28 @@ function buildCauldronInputsOutputs(
   return { cauldronInputs, cauldronOutputs, totalUserReceive };
 }
 
-/**
- * Prepare a buy-tokens transaction.
- *
- * @param userUtxos Pre-fetched UTXOs for `userTokenAddress`; skips the internal fetch.
- * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
- */
-export async function prepareBuyTokens(
-  pools:CauldronActivePool[],
-  amountToBuy:bigint,
-  userTokenAddress:string,
-  signer:string | Uint8Array,
-  provider:NetworkProvider = new ElectrumNetworkProvider('mainnet'),
-  userUtxos?:SpendableUtxo[],
-  feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
-){
-  validateTokenAddress(userTokenAddress)
+async function buildBuyTransactionCore(
+  pools: CauldronActivePool[],
+  amountToBuy: bigint,
+  userAddressConfig: UserAddressConfig,
+  fundingAddresses: string[],
+  provider: NetworkProvider,
+  userUtxos: TaggedUtxo[] | undefined,
+  feeRateSatsPerByte: number,
+  localSigner?: string | Uint8Array,
+) {
   assertValidFeeRate(feeRateSatsPerByte)
   if(amountToBuy <= 0n) throw new Error('amountToBuy must be a positive number')
+  if(pools.length === 0) throw new Error('No pools provided')
   if(!pools.every(p => p.token_id === pools[0].token_id)) throw new Error('All pools must share the same token_id')
 
   const allocations = computeOptimalBuy(pools, amountToBuy, 2n);
 
   const { cauldronInputs, cauldronOutputs } = buildCauldronInputsOutputs(allocations, 'buy', provider.network)
 
-  const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress);
+  const { userUtxos: resolvedUserUtxos, utxoSourceAddress } = await resolveUserUtxos(
+    fundingAddresses, provider, userUtxos, localSigner === undefined,
+  )
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
 
   // calculate required bch input amount, the exact fee is settled by the change output
@@ -121,7 +131,7 @@ export async function prepareBuyTokens(
   const tokenId = allocations[0].pool.token_id
 
   const boughtTokensOutput:Recipient = {
-    to: userTokenAddress,
+    to: userAddressConfig.receiveAddress,
     amount: tokenOutputDust,
     token: {
       category: tokenId,
@@ -129,16 +139,22 @@ export async function prepareBuyTokens(
     }
   }
 
-  const userTemplate = new SignatureTemplate(signer)
-
   // build transaction — cauldron inputs/outputs first (OP_INPUTINDEX constraint)
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
   for (const cauldronInput of cauldronInputs) {
     transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
   }
-  transactionBuilder.addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
-    .addOutputs([...cauldronOutputs, boughtTokensOutput])
-  addBchChangeOutput(transactionBuilder, userTokenAddress, feeRateSatsPerByte)
+
+  let userInputs: { inputIndex: number; address: string }[] = []
+  if (localSigner !== undefined) {
+    const userTemplate = new SignatureTemplate(localSigner)
+    transactionBuilder.addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
+  } else {
+    userInputs = addHdUserInputs(transactionBuilder, bchInputUtxos, utxoSourceAddress)
+  }
+
+  transactionBuilder.addOutputs([...cauldronOutputs, boughtTokensOutput])
+  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte)
 
   // all input utxos for external fee calculation
   const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...bchInputUtxos]
@@ -146,6 +162,8 @@ export async function prepareBuyTokens(
   return {
     transactionBuilder,
     inputUtxos,
+    allocations,
+    userInputs,
     totalSatsCost: totalSupply,
     totalFees,
     effectiveRate: Number(totalSupply) / Number(amountToBuy),
@@ -155,18 +173,14 @@ export async function prepareBuyTokens(
 }
 
 /**
- * Prepare a sell-tokens transaction.
- *
- * `totalSatsReceived` is what the pools pay for the tokens, before the miner fee is deducted from it in
- * the BCH change output. On a trade small enough that the remainder is dust, that output is dropped and
- * the miner keeps it — compare against `transactionBuilder.calculateTransactionFee()` to see the net.
+ * Prepare a buy-tokens transaction signed with a local private key.
  *
  * @param userUtxos Pre-fetched UTXOs for `userTokenAddress`; skips the internal fetch.
  * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
  */
-export async function prepareSellTokens(
+export async function prepareBuyTokens(
   pools:CauldronActivePool[],
-  amountToSell:bigint,
+  amountToBuy:bigint,
   userTokenAddress:string,
   signer:string | Uint8Array,
   provider:NetworkProvider = new ElectrumNetworkProvider('mainnet'),
@@ -174,8 +188,91 @@ export async function prepareSellTokens(
   feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
 ){
   validateTokenAddress(userTokenAddress)
+  const userAddressConfig = toUserAddressConfig(userTokenAddress)
+  const taggedUserUtxos = userUtxos?.map(utxo => ({ utxo, sourceAddress: userTokenAddress }))
+
+  const {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsCost,
+    totalFees,
+    effectiveRate,
+    effectivePricePerToken,
+  } = await buildBuyTransactionCore(
+    pools, amountToBuy, userAddressConfig, [userTokenAddress], provider, taggedUserUtxos, feeRateSatsPerByte, signer,
+  )
+
+  return {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsCost,
+    totalFees,
+    effectiveRate,
+    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsCost` / `amountToBuy`. */
+    effectivePricePerToken,
+  }
+}
+
+/**
+ * Prepare a buy-tokens transaction for WalletConnect / WizardConnect or other external signers.
+ * User inputs are wired with placeholder P2PKH unlockers and returned in `userInputs` so HD
+ * wallets can sign each input with its corresponding derivation path.
+ *
+ * @param userAddressConfig Funding, change (BCH), and receive (tokens) addresses. Use
+ *   {@link toUserAddressConfig} for single-address wallets.
+ * @param userUtxos Pre-fetched user UTXOs tagged with their holding address; skips the internal fetch.
+ * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
+ */
+export async function prepareBuyTransaction(
+  pools: CauldronActivePool[],
+  amountToBuy: bigint,
+  userAddressConfig: UserAddressConfig,
+  provider: NetworkProvider = new ElectrumNetworkProvider('mainnet'),
+  userUtxos?: TaggedUtxo[],
+  feeRateSatsPerByte: number = DEFAULT_FEE_RATE_SATS_PER_BYTE,
+): Promise<PrepareBuyTransactionResult> {
+  const fundingAddresses = validateUserAddressConfig(userAddressConfig, provider.network)
+  const {
+    transactionBuilder,
+    inputUtxos,
+    allocations,
+    userInputs,
+    totalSatsCost,
+    totalFees,
+    effectiveRate,
+  } = await buildBuyTransactionCore(
+    pools, amountToBuy, userAddressConfig, fundingAddresses, provider, userUtxos, feeRateSatsPerByte,
+  )
+
+  const { transaction: decodedTransaction, sourceOutputs: wcSourceOutputs } =
+    transactionBuilder.generateWcTransactionObject()
+
+  return {
+    decodedTransaction,
+    wcSourceOutputs,
+    transactionBuilder,
+    userInputs,
+    inputUtxos,
+    allocations,
+    totalSatsCost,
+    totalFees,
+    effectiveRate,
+  }
+}
+
+async function buildSellTransactionCore(
+  pools: CauldronActivePool[],
+  amountToSell: bigint,
+  userAddressConfig: UserAddressConfig,
+  fundingAddresses: string[],
+  provider: NetworkProvider,
+  userUtxos: TaggedUtxo[] | undefined,
+  feeRateSatsPerByte: number,
+  localSigner?: string | Uint8Array,
+) {
   assertValidFeeRate(feeRateSatsPerByte)
   if(amountToSell <= 0n) throw new Error('amountToSell must be a positive number')
+  if(pools.length === 0) throw new Error('No pools provided')
   if(!pools.every(p => p.token_id === pools[0].token_id)) throw new Error('All pools must share the same token_id')
 
   const allocations = computeOptimalSell(pools, amountToSell, 2n);
@@ -183,8 +280,12 @@ export async function prepareSellTokens(
 
   const { cauldronInputs, cauldronOutputs, totalUserReceive } = buildCauldronInputsOutputs(allocations, 'sell', provider.network)
 
-  const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress);
-  const userTokenUtxos = resolvedUserUtxos.filter(utxo => utxo.token?.category === tokenId)
+  const { userUtxos: resolvedUserUtxos, utxoSourceAddress } = await resolveUserUtxos(
+    fundingAddresses, provider, userUtxos, localSigner === undefined,
+  )
+  const userTokenUtxos = resolvedUserUtxos.filter(
+    utxo => utxo.token?.category === tokenId && !utxo.token.nft && utxo.token.amount > 0n
+  )
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
 
   // select token inputs
@@ -205,15 +306,13 @@ export async function prepareSellTokens(
   )
 
   const tokenChangeOutput:Recipient = {
-    to: userTokenAddress,
+    to: userAddressConfig.receiveAddress,
     amount: tokenChangeDust,
     token: {
       category: tokenId,
       amount: tokenChangeAmount
     }
   }
-
-  const userTemplate = new SignatureTemplate(signer)
 
   // build transaction — cauldron inputs/outputs first (OP_INPUTINDEX constraint).
   // The sale proceeds come back to the user in the BCH change output.
@@ -224,10 +323,18 @@ export async function prepareSellTokens(
   for (const cauldronInput of cauldronInputs) {
     transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
   }
-  transactionBuilder.addInputs(userTokenInputs, userTemplate.unlockP2PKH())
-    .addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
-    .addOutputs(outputs)
-  addBchChangeOutput(transactionBuilder, userTokenAddress, feeRateSatsPerByte)
+
+  let userInputs: { inputIndex: number; address: string }[] = []
+  if (localSigner !== undefined) {
+    const userTemplate = new SignatureTemplate(localSigner)
+    transactionBuilder.addInputs(userTokenInputs, userTemplate.unlockP2PKH())
+      .addInputs(bchInputUtxos, userTemplate.unlockP2PKH())
+  } else {
+    userInputs = addHdUserInputs(transactionBuilder, [...userTokenInputs, ...bchInputUtxos], utxoSourceAddress)
+  }
+
+  transactionBuilder.addOutputs(outputs)
+  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte)
 
   // all input utxos for external fee calculation
   const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...userTokenInputs, ...bchInputUtxos]
@@ -235,11 +342,108 @@ export async function prepareSellTokens(
   return {
     transactionBuilder,
     inputUtxos,
+    allocations,
+    userInputs,
     totalSatsReceived: totalUserReceive,
     totalFees,
     effectiveRate: Number(totalUserReceive) / Number(amountToSell),
     /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsReceived` / `amountToSell`. */
     effectivePricePerToken: totalUserReceive / amountToSell,
+  }
+}
+
+/**
+ * Prepare a sell-tokens transaction signed with a local private key.
+ *
+ * `totalSatsReceived` is what the pools pay for the tokens, before the miner fee is deducted from it in
+ * the BCH change output. On a trade small enough that the remainder is dust, that output is dropped and
+ * the miner keeps it — compare against `transactionBuilder.calculateTransactionFee()` to see the net.
+ *
+ * @param userUtxos Pre-fetched UTXOs for `userTokenAddress`; skips the internal fetch.
+ * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
+ */
+export async function prepareSellTokens(
+  pools:CauldronActivePool[],
+  amountToSell:bigint,
+  userTokenAddress:string,
+  signer:string | Uint8Array,
+  provider:NetworkProvider = new ElectrumNetworkProvider('mainnet'),
+  userUtxos?:SpendableUtxo[],
+  feeRateSatsPerByte:number = DEFAULT_FEE_RATE_SATS_PER_BYTE
+){
+  validateTokenAddress(userTokenAddress)
+  const userAddressConfig = toUserAddressConfig(userTokenAddress)
+  const taggedUserUtxos = userUtxos?.map(utxo => ({ utxo, sourceAddress: userTokenAddress }))
+
+  const {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsReceived,
+    totalFees,
+    effectiveRate,
+    effectivePricePerToken,
+  } = await buildSellTransactionCore(
+    pools, amountToSell, userAddressConfig, [userTokenAddress], provider, taggedUserUtxos, feeRateSatsPerByte, signer,
+  )
+
+  return {
+    transactionBuilder,
+    inputUtxos,
+    totalSatsReceived,
+    totalFees,
+    effectiveRate,
+    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsReceived` / `amountToSell`. */
+    effectivePricePerToken,
+  }
+}
+
+/**
+ * Prepare a sell-tokens transaction for WalletConnect / WizardConnect or other external signers.
+ * User inputs are wired with placeholder P2PKH unlockers and returned in `userInputs` so HD
+ * wallets can sign each input with its corresponding derivation path.
+ *
+ * Token change (if any) goes to `userAddressConfig.receiveAddress`; BCH sale proceeds and
+ * change go to `userAddressConfig.changeAddress` after the miner fee is deducted.
+ *
+ * @param userAddressConfig Funding, change (BCH proceeds), and receive (token change) addresses.
+ *   Use {@link toUserAddressConfig} for single-address wallets.
+ * @param userUtxos Pre-fetched user UTXOs tagged with their holding address; skips the internal fetch.
+ * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
+ */
+export async function prepareSellTransaction(
+  pools: CauldronActivePool[],
+  amountToSell: bigint,
+  userAddressConfig: UserAddressConfig,
+  provider: NetworkProvider = new ElectrumNetworkProvider('mainnet'),
+  userUtxos?: TaggedUtxo[],
+  feeRateSatsPerByte: number = DEFAULT_FEE_RATE_SATS_PER_BYTE,
+): Promise<PrepareSellTransactionResult> {
+  const fundingAddresses = validateUserAddressConfig(userAddressConfig, provider.network)
+  const {
+    transactionBuilder,
+    inputUtxos,
+    allocations,
+    userInputs,
+    totalSatsReceived,
+    totalFees,
+    effectiveRate,
+  } = await buildSellTransactionCore(
+    pools, amountToSell, userAddressConfig, fundingAddresses, provider, userUtxos, feeRateSatsPerByte,
+  )
+
+  const { transaction: decodedTransaction, sourceOutputs: wcSourceOutputs } =
+    transactionBuilder.generateWcTransactionObject()
+
+  return {
+    decodedTransaction,
+    wcSourceOutputs,
+    transactionBuilder,
+    userInputs,
+    inputUtxos,
+    allocations,
+    totalSatsReceived,
+    totalFees,
+    effectiveRate,
   }
 }
 

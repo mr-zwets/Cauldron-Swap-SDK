@@ -1,11 +1,13 @@
 import type { Network, NetworkProvider, SpendableUtxo } from 'cashscript';
-import type { CauldronActivePool, CauldronNetwork } from './interfaces.js';
+import type { CauldronActivePool, CauldronNetwork, TaggedUtxo, UserAddressConfig } from './interfaces.js';
 import { assertValidFeeRate, DEFAULT_FEE_RATE_SATS_PER_BYTE } from './fees.js';
 import { getCauldronPools } from './indexer.js';
 import {
   prepareBuyTokens,
+  prepareBuyTransaction,
   prepareCreatePool,
   prepareSellTokens,
+  prepareSellTransaction,
   prepareWithdrawAll,
 } from './transactions.js';
 
@@ -61,6 +63,17 @@ export class CauldronManager {
     )
   }
 
+  prepareBuyTransaction(
+    pools: CauldronActivePool[],
+    amountToBuy: bigint,
+    userAddressConfig: UserAddressConfig,
+    userUtxos?: TaggedUtxo[],
+  ){
+    return prepareBuyTransaction(
+      pools, amountToBuy, userAddressConfig, this.provider, userUtxos, this.feeRateSatsPerByte
+    )
+  }
+
   prepareSellTokens(
     pools:CauldronActivePool[],
     amountToSell:bigint,
@@ -70,6 +83,17 @@ export class CauldronManager {
   ){
     return prepareSellTokens(
       pools, amountToSell, userTokenAddress, signer, this.provider, userUtxos, this.feeRateSatsPerByte
+    )
+  }
+
+  prepareSellTransaction(
+    pools: CauldronActivePool[],
+    amountToSell: bigint,
+    userAddressConfig: UserAddressConfig,
+    userUtxos?: TaggedUtxo[],
+  ){
+    return prepareSellTransaction(
+      pools, amountToSell, userAddressConfig, this.provider, userUtxos, this.feeRateSatsPerByte
     )
   }
 
