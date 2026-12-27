@@ -66,7 +66,7 @@ describe('CauldronManager configuration', () => {
     const provider = setupProvider([], [])
 
     expect(() => new CauldronManager({ provider, feeRateSatsPerByte: 0.5 })).toThrow(/at least 1/)
-    expect(() => new CauldronManager({ provider, feeRateSatsPerByte: 20 })).toThrow(/below the builder's cap/)
+    expect(() => new CauldronManager({ provider, feeRateSatsPerByte: 20 })).toThrow(/must stay below 10/)
   })
 })
 

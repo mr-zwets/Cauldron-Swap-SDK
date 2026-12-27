@@ -4,10 +4,12 @@ import { InsufficientFundsError } from './errors.js';
 /* Miner Fee Utils */
 
 export const DEFAULT_FEE_RATE_SATS_PER_BYTE = 1.2
-// Safety cap the prepare functions pass as `maximumFeeSatsPerByte`, a configured `feeRateSatsPerByte`
-// must stay below it. `addBchChangeOutput` settles the fee exactly, so the only slack is dust-sized
-// change absorbed into the fee, which the cap leaves room for at any valid rate
-export const BUILDER_MAX_FEE_SATS_PER_BYTE = 10
+// A configured `feeRateSatsPerByte` must stay below this
+export const MAX_FEE_RATE_SATS_PER_BYTE = 10
+// Safety cap the prepare functions pass as `maximumFeeSatsPerByte`. `addBchChangeOutput` settles the fee exactly, so the only slack is dust-sized
+// change absorbed into the fee (plus what the change output itself would have cost), at most about 3
+// sats/byte on top of the configured rate for the smallest transactions
+export const BUILDER_MAX_FEE_SATS_PER_BYTE = 15
 // serialized size of a Schnorr-signed P2PKH input (SignatureTemplate signs Schnorr by default):
 // 32 + 4 + 1 + (1 + 65 + 1 + 33) + 4, see https://documentation.cash/protocol/blockchain/transaction.html
 const SIGNED_P2PKH_INPUT_BYTES = 141n
@@ -18,14 +20,14 @@ const CAULDRON_POOL_BYTES = 200n
 const SWAP_OVERHEAD_BYTES = 300n
 
 /**
- * @throws when the fee rate is below the 1 sat/byte relay floor or at/above the builder's safety cap
+ * @throws when the fee rate is below the 1 sat/byte relay floor or at/above the maximum rate
  */
 export function assertValidFeeRate(feeRateSatsPerByte: number) {
   if(!Number.isFinite(feeRateSatsPerByte) || feeRateSatsPerByte < 1){
     throw new Error('feeRateSatsPerByte must be a finite number of at least 1 (the relay policy floor)')
   }
-  if(feeRateSatsPerByte >= BUILDER_MAX_FEE_SATS_PER_BYTE){
-    throw new Error(`feeRateSatsPerByte must stay below the builder's cap of ${BUILDER_MAX_FEE_SATS_PER_BYTE} sats/byte`)
+  if(feeRateSatsPerByte >= MAX_FEE_RATE_SATS_PER_BYTE){
+    throw new Error(`feeRateSatsPerByte must stay below ${MAX_FEE_RATE_SATS_PER_BYTE} sats/byte`)
   }
 }
 

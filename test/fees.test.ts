@@ -11,7 +11,7 @@ import {
 } from '../src/index.js';
 import {
   assertValidFeeRate,
-  BUILDER_MAX_FEE_SATS_PER_BYTE,
+  MAX_FEE_RATE_SATS_PER_BYTE,
   calculateFeeForSize,
   calculateFeePerUserInput,
   calculateSelectionFeeReserve,
@@ -86,9 +86,9 @@ describe('fee rate helpers', () => {
     expect(() => assertValidFeeRate(NaN)).toThrow(/at least 1/)
   })
 
-  test('assertValidFeeRate rejects rates at or above the builder cap', () => {
-    expect(() => assertValidFeeRate(BUILDER_MAX_FEE_SATS_PER_BYTE)).toThrow(/below the builder's cap/)
-    expect(() => assertValidFeeRate(BUILDER_MAX_FEE_SATS_PER_BYTE + 1)).toThrow(/below the builder's cap/)
+  test('assertValidFeeRate rejects rates at or above the maximum', () => {
+    expect(() => assertValidFeeRate(MAX_FEE_RATE_SATS_PER_BYTE)).toThrow(/must stay below 10/)
+    expect(() => assertValidFeeRate(MAX_FEE_RATE_SATS_PER_BYTE + 1)).toThrow(/must stay below 10/)
   })
 
   test('assertValidFeeRate accepts the default and the bounds in between', () => {
@@ -191,6 +191,20 @@ describe('prepare functions target the configured fee rate', () => {
     // only the token output survives, the 1600 - 1000 sat remainder cannot be paid out
     expect(transactionBuilder.outputs.length).toBe(1)
     expect(transactionBuilder.calculateTransactionFee().feeSats).toBe(600n)
+  })
+
+  test('dropped change never pushes a transaction over the builder cap', async () => {
+    // a withdrawal is the smallest transaction, so the change that is dropped weighs the most there
+    let droppedChangeCount = 0
+    for (let sats = 4100n; sats < 5200n; sats += 20n) {
+      const pool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats }
+      const { transactionBuilder } = await prepareWithdrawAll(
+        pool, testUserTokenAddress, testUserWif, setupProvider([pool], []), 9.99
+      )
+      expect(() => transactionBuilder.build()).not.toThrow()
+      if (transactionBuilder.outputs.length === 1) droppedChangeCount += 1
+    }
+    expect(droppedChangeCount).toBeGreaterThan(10)
   })
 
   test('a shortfall in bch throws a typed error carrying the missing amount', async () => {
