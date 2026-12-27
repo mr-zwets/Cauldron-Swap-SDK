@@ -23,7 +23,8 @@ The algorithm uses bigint arithmetic throughout to avoid floating-point rounding
 
 Guanaco pools use the same formula with fees from 0.01% to 1%. To compare pools with different fees, each
 pool's `K` is scaled by its fee relative to Cauldron's, so the split equalizes the marginal rate after fees.
-Pool elimination also weighs the treasury output of at least 546 sats that every Guanaco pool requires.
+Pool elimination also weighs the treasury output of at least 546 sats that every Guanaco pool requires, and
+the result is compared with a split over only the Cauldron pools. Trades with Guanaco pools use at most 250 pools.
 
 Guanaco pools are placed before Cauldron pools, and their treasury outputs come last in reverse order:
 

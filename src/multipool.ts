@@ -12,6 +12,8 @@ const POOL_OUTPUT_DUST = 705n;
 // Conservative max pools per transaction to stay within the 100KB consensus limit.
 // Each pool adds ~277 bytes (input + output), so 350 pools ≈ 97KB leaving room for user I/O.
 export const MAX_POOLS_PER_TRANSACTION = 350;
+// Guanaco pools are larger, this many take up about as much space as the maximum number of Cauldron pools
+const MAX_POOLS_WITH_GUANACO = 250;
 
 export function isqrt(value: bigint): bigint {
   if (value < 0n) throw new Error('isqrt of negative number');
@@ -451,14 +453,41 @@ function eliminatePools<Pool extends SwapPool>(
   return allocations;
 }
 
+// Hard cap: limit pools to stay within tx size limits
 function capPools<Pool extends SwapPool>(
   allocations: Allocation<Pool>[],
   maxPools: number,
   solve: (pools: Pool[]) => Allocation<Pool>[],
 ) {
-  if (allocations.length <= maxPools) return allocations;
+  const hasGuanacoPool = allocations.some(({ pool }) => pool.protocol === 'guanaco');
+  const poolLimit = hasGuanacoPool ? Math.min(maxPools, MAX_POOLS_WITH_GUANACO) : maxPools;
+  if (allocations.length <= poolLimit) return allocations;
   allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
-  return solve(allocations.slice(0, maxPools).map(allocation => allocation.pool));
+  return solve(allocations.slice(0, poolLimit).map(allocation => allocation.pool));
+}
+
+/**
+ * A Guanaco pool with the best rate can still be the worse choice for a small trade because of its treasury
+ * output, so compare the split with the one that only uses Cauldron pools.
+ */
+function preferCheapestSplit<Pool extends SwapPool>(
+  pools: Pool[],
+  txFeePerByte: bigint,
+  totalCost: (allocations: Allocation<Pool>[]) => bigint,
+  optimize: (pools: Pool[]) => Allocation<Pool>[],
+) {
+  const allocations = optimize(pools);
+  const cauldronPools = pools.filter(pool => pool.protocol !== 'guanaco');
+  if (cauldronPools.length === 0 || allocations.every(({ pool }) => pool.protocol !== 'guanaco')) return allocations;
+  const costWithBytes = (candidate: Allocation<Pool>[]) =>
+    candidate.reduce((sum, { pool }) => sum + poolSizeBytes(pool) * txFeePerByte, totalCost(candidate));
+  try {
+    const cauldronAllocations = optimize(cauldronPools);
+    return costWithBytes(cauldronAllocations) < costWithBytes(allocations) ? cauldronAllocations : allocations;
+  } catch {
+    // Can't fulfill with the Cauldron pools alone
+    return allocations;
+  }
 }
 
 /**
@@ -476,9 +505,9 @@ export function computeOptimalBuy<Pool extends SwapPool = CauldronActivePool>(
   const totalCost = (candidateAllocations: Allocation<Pool>[]) => candidateAllocations.reduce(
     (sum, allocation) => sum + calcBuyFromPool(allocation.pool, allocation.demand).supplyAmount, 0n
   );
-  const usefulAllocations = eliminatePools(solve(pools), txFeePerByte, solve, totalCost);
-  // Hard cap: limit pools to stay within tx size limits
-  const allocations = capPools(usefulAllocations, maxPools, solve);
+  const allocations = preferCheapestSplit(pools, txFeePerByte, totalCost, candidatePools =>
+    capPools(eliminatePools(solve(candidatePools), txFeePerByte, solve, totalCost), maxPools, solve)
+  );
 
   return allocations.map(allocation => {
     const { supplyAmount, feeAmount } = calcBuyFromPool(allocation.pool, allocation.demand);
@@ -501,9 +530,9 @@ export function computeOptimalSell<Pool extends SwapPool = CauldronActivePool>(
   const totalCost = (candidateAllocations: Allocation<Pool>[]) => candidateAllocations.reduce(
     (sum, allocation) => sum - calcSellToPool(allocation.pool, allocation.demand).supplyAmount, 0n
   );
-  const usefulAllocations = eliminatePools(solve(pools), txFeePerByte, solve, totalCost);
-  // Hard cap: limit pools to stay within tx size limits
-  const allocations = capPools(usefulAllocations, maxPools, solve);
+  const allocations = preferCheapestSplit(pools, txFeePerByte, totalCost, candidatePools =>
+    capPools(eliminatePools(solve(candidatePools), txFeePerByte, solve, totalCost), maxPools, solve)
+  );
   if (totalCost(allocations) > 0n) throw new Error('Sale is too small to pay for the Guanaco treasury output');
 
   return allocations.map(allocation => {

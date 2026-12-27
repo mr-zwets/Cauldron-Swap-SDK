@@ -150,6 +150,26 @@ describe('utils with Guanaco pools', () => {
     expect(largeTrade.some(({ pool }) => pool.protocol === 'guanaco')).toBe(true);
   });
 
+  test.each([['buy', computeOptimalBuy, 1_001_000n], ['sell', computeOptimalSell, 999_000n]] as const)(
+    'a small %s uses the Cauldron pool when a better Guanaco rate does not earn back the treasury output',
+    (_name, computeOptimal, guanacoTokens) => {
+      const pools = [cauldronPool, guanacoPool(1, { tokens: guanacoTokens })];
+      for (const amount of [1n, 100n]) {
+        expect(computeOptimal<SwapPool>(pools, amount).map(({ pool }) => pool)).toEqual([cauldronPool]);
+      }
+    }
+  );
+
+  test('the pool cap leaves room for user inputs next to Guanaco pools', async () => {
+    const pools = Array.from({ length: 350 }, (_unused, index) => guanacoPool(30, { tx_pos: index }));
+    const provider = setupProvider([], Array.from({ length: 200 }, () => randomUtxo({ satoshis: 350_000_000n })));
+    const { transactionBuilder } = await prepareBuyTokens(
+      pools, 87_500_000n, testUserTokenAddress, testUserWif, provider
+    );
+    expect(transactionBuilder.inputs.length).toBeGreaterThan(400);
+    expect(transactionBuilder.getTransactionSize()).toBeLessThan(100_000n);
+  });
+
   test('rejects a sale too small to pay for the treasury output', () => {
     const cheapPool = guanacoPool(30, { sats: 1_000_000n, tokens: 1_000_000n });
     expect(calcSellToPool(cheapPool, 100n).supplyAmount).toBeLessThan(0n);
