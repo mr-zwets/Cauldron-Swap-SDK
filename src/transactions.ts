@@ -4,6 +4,7 @@ import {
   TransactionBuilder,
   type Network,
   type NetworkProvider,
+  type Output,
   type Recipient,
   type SpendableUtxo,
   type Unlocker,
@@ -12,8 +13,10 @@ import { binToHex, hash160, encodeCashAddress, CashAddressType, CashAddressNetwo
 import type {
   CauldronActivePool,
   CauldronNetwork,
+  PoolAllocation,
   PrepareBuyTransactionResult,
   PrepareSellTransactionResult,
+  SwapPool,
   TaggedUtxo,
   UserAddressConfig,
 } from './interfaces.js';
@@ -23,7 +26,13 @@ import {
   createCauldronSwapUnlocker,
 } from './contract.js';
 import { convertPoolToUtxo, gatherBchUtxos, gatherTokenUtxos, validateTokenAddress } from './utils.js';
-import { ceilDiv, computeOptimalBuy, computeOptimalSell } from './multipool.js';
+import {
+  createGuanacoSwapUnlocker,
+  GUANACO_TREASURY_LOCKING_BYTECODE,
+  guanacoPoolTokenAddress,
+} from './guanacoContract.js';
+import { computeOptimalBuy, computeOptimalSell } from './multipool.js';
+import { quoteBuy, quoteSell } from './poolQuotes.js';
 import {
   addBchChangeOutput,
   assertValidFeeRate,
@@ -39,62 +48,52 @@ import {
   validateUserAddressConfig,
 } from './signing.js';
 
-function buildCauldronInputsOutputs(
-  allocations: { pool: CauldronActivePool; demandAmount: bigint }[],
+function buildPoolInputsOutputs(
+  allocations: PoolAllocation<SwapPool>[],
   direction: 'buy' | 'sell',
   network: Network,
 ) {
-  const cauldronInputs: { utxo: SpendableUtxo; unlocker: Unlocker }[] = [];
-  const cauldronOutputs: Recipient[] = [];
-  let totalUserReceive = 0n;
+  const poolInputs: { utxo: SpendableUtxo; unlocker: Unlocker }[] = [];
+  const poolOutputs: Recipient[] = [];
+  const treasuryOutputs: Output[] = [];
 
-  for (const allocation of allocations) {
-    const pool = allocation.pool
-    const cauldronUtxo = convertPoolToUtxo(pool)
-    const unlocker = createCauldronSwapUnlocker(pool.owner_pkh)
-    const poolTokenAddress = cauldronPoolTokenAddress(pool.owner_pkh, network)
+  for (const { pool, demandAmount } of allocations) {
+    const { newPoolSats, treasurySats } = direction === 'buy' ? quoteBuy(pool, demandAmount) : quoteSell(pool, demandAmount)
+    const newTokens = direction === 'buy' ? pool.tokens - demandAmount : pool.tokens + demandAmount
+    const isGuanaco = pool.protocol === 'guanaco'
 
-    // calculate new pool state after trade
-    const poolConstantK = pool.tokens * pool.sats
-    let newTokens:bigint
-    let tradeValue:bigint
-    if(direction === 'buy'){
-      newTokens = pool.tokens - allocation.demandAmount
-      tradeValue = ceilDiv(poolConstantK, newTokens) - pool.sats
-    } else {
-      newTokens = pool.tokens + allocation.demandAmount
-      tradeValue = pool.sats - ceilDiv(poolConstantK, newTokens)
-    }
-    // apply 0.3% swap fee
-    // For buys: the contract computes fee on the total sats delta (which includes the fee),
-    // so we solve the circular dependency: fee = ceil(3 * tradeValue / 997)
-    // For sells: tradeValue * 3 / 1000 is conservative (overpays slightly), which is fine
-    const newSatsExclFee = ceilDiv(poolConstantK, newTokens)
-    const feeAmount = direction === 'buy'
-      ? ceilDiv(tradeValue * 3n, 997n)
-      : tradeValue * 3n / 1000n
-    const newSats = newSatsExclFee + feeAmount
-
-    if (direction === 'sell') {
-      totalUserReceive += tradeValue - feeAmount
-    }
-
-    cauldronInputs.push({ utxo: cauldronUtxo, unlocker })
-    cauldronOutputs.push({
-      to: poolTokenAddress,
-      amount: newSats,
+    poolInputs.push({
+      utxo: convertPoolToUtxo(pool),
+      unlocker: isGuanaco
+        ? createGuanacoSwapUnlocker(pool.owner_pkh, pool.fee_bps)
+        : createCauldronSwapUnlocker(pool.owner_pkh),
+    })
+    poolOutputs.push({
+      to: isGuanaco
+        ? guanacoPoolTokenAddress(pool.owner_pkh, pool.fee_bps, network)
+        : cauldronPoolTokenAddress(pool.owner_pkh, network),
+      amount: newPoolSats,
       token: {
         category: pool.token_id,
         amount: newTokens,
       },
     });
+    // the contract expects the treasury output of input 0 last, that of input 1 second to last, ...
+    if (isGuanaco) treasuryOutputs.unshift({ to: GUANACO_TREASURY_LOCKING_BYTECODE, amount: treasurySats })
   }
 
-  return { cauldronInputs, cauldronOutputs, totalUserReceive };
+  return { poolInputs, poolOutputs, treasuryOutputs };
 }
 
-async function buildBuyTransactionCore(
-  pools: CauldronActivePool[],
+/** Guanaco counts its treasury outputs back from the last output, so its pools have to be the first inputs. */
+function sortGuanacoFirst<Pool extends SwapPool>(allocations: PoolAllocation<Pool>[]) {
+  const guanacoAllocations = allocations.filter(allocation => allocation.pool.protocol === 'guanaco')
+  const cauldronAllocations = allocations.filter(allocation => allocation.pool.protocol !== 'guanaco')
+  return [...guanacoAllocations, ...cauldronAllocations]
+}
+
+async function buildBuyTransactionCore<Pool extends SwapPool>(
+  pools: Pool[],
   amountToBuy: bigint,
   userAddressConfig: UserAddressConfig,
   fundingAddresses: string[],
@@ -108,9 +107,9 @@ async function buildBuyTransactionCore(
   if(pools.length === 0) throw new Error('No pools provided')
   if(!pools.every(p => p.token_id === pools[0].token_id)) throw new Error('All pools must share the same token_id')
 
-  const allocations = computeOptimalBuy(pools, amountToBuy, 2n);
+  const allocations = sortGuanacoFirst(computeOptimalBuy(pools, amountToBuy, 2n));
 
-  const { cauldronInputs, cauldronOutputs } = buildCauldronInputsOutputs(allocations, 'buy', provider.network)
+  const { poolInputs, poolOutputs, treasuryOutputs } = buildPoolInputsOutputs(allocations, 'buy', provider.network)
 
   const { userUtxos: resolvedUserUtxos, utxoSourceAddress } = await resolveUserUtxos(
     fundingAddresses, provider, userUtxos, localSigner === undefined,
@@ -120,7 +119,9 @@ async function buildBuyTransactionCore(
   // calculate required bch input amount, the exact fee is settled by the change output
   const totalSupply = allocations.reduce((sum, allocation) => sum + allocation.supplyAmount, 0n)
   const tokenOutputDust = 1000n
-  const feeReserve = calculateSelectionFeeReserve(allocations.length, feeRateSatsPerByte)
+  const feeReserve = calculateSelectionFeeReserve(
+    allocations.length - treasuryOutputs.length, feeRateSatsPerByte, 0, treasuryOutputs.length
+  )
   // the trade cost and the token output have to be covered, the reserve on top is an over-estimate
   const requiredBchAmount = totalSupply + tokenOutputDust
   const feePerUserInput = calculateFeePerUserInput(feeRateSatsPerByte)
@@ -139,10 +140,10 @@ async function buildBuyTransactionCore(
     }
   }
 
-  // build transaction — cauldron inputs/outputs first (OP_INPUTINDEX constraint)
+  // build transaction — pool inputs/outputs first (OP_INPUTINDEX constraint)
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
-  for (const cauldronInput of cauldronInputs) {
-    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
+  for (const poolInput of poolInputs) {
+    transactionBuilder.addInput(poolInput.utxo, poolInput.unlocker)
   }
 
   let userInputs: { inputIndex: number; address: string }[] = []
@@ -153,11 +154,11 @@ async function buildBuyTransactionCore(
     userInputs = addHdUserInputs(transactionBuilder, bchInputUtxos, utxoSourceAddress)
   }
 
-  transactionBuilder.addOutputs([...cauldronOutputs, boughtTokensOutput])
-  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte)
+  transactionBuilder.addOutputs([...poolOutputs, boughtTokensOutput])
+  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte, treasuryOutputs)
 
   // all input utxos for external fee calculation
-  const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...bchInputUtxos]
+  const inputUtxos = [...poolInputs.map(poolInput => poolInput.utxo), ...bchInputUtxos]
   const totalFees = allocations.reduce((sum, allocation) => sum + allocation.feeAmount, 0n)
   return {
     transactionBuilder,
@@ -177,7 +178,7 @@ async function buildBuyTransactionCore(
  * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
  */
 export async function prepareBuyTokens(
-  pools:CauldronActivePool[],
+  pools:SwapPool[],
   amountToBuy:bigint,
   userTokenAddress:string,
   signer:string | Uint8Array,
@@ -218,14 +219,14 @@ export async function prepareBuyTokens(
  * @param userUtxos Pre-fetched user UTXOs tagged with their holding address; skips the internal fetch.
  * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
  */
-export async function prepareBuyTransaction(
-  pools: CauldronActivePool[],
+export async function prepareBuyTransaction<Pool extends SwapPool>(
+  pools: Pool[],
   amountToBuy: bigint,
   userAddressConfig: UserAddressConfig,
   provider: NetworkProvider = new ElectrumNetworkProvider('mainnet'),
   userUtxos?: TaggedUtxo[],
   feeRateSatsPerByte: number = DEFAULT_FEE_RATE_SATS_PER_BYTE,
-): Promise<PrepareBuyTransactionResult> {
+): Promise<PrepareBuyTransactionResult<Pool>> {
   const fundingAddresses = validateUserAddressConfig(userAddressConfig, provider.network)
   const {
     transactionBuilder,
@@ -255,8 +256,8 @@ export async function prepareBuyTransaction(
   }
 }
 
-async function buildSellTransactionCore(
-  pools: CauldronActivePool[],
+async function buildSellTransactionCore<Pool extends SwapPool>(
+  pools: Pool[],
   amountToSell: bigint,
   userAddressConfig: UserAddressConfig,
   fundingAddresses: string[],
@@ -270,10 +271,11 @@ async function buildSellTransactionCore(
   if(pools.length === 0) throw new Error('No pools provided')
   if(!pools.every(p => p.token_id === pools[0].token_id)) throw new Error('All pools must share the same token_id')
 
-  const allocations = computeOptimalSell(pools, amountToSell, 2n);
+  const allocations = sortGuanacoFirst(computeOptimalSell(pools, amountToSell, 2n));
   const tokenId = allocations[0].pool.token_id;
 
-  const { cauldronInputs, cauldronOutputs, totalUserReceive } = buildCauldronInputsOutputs(allocations, 'sell', provider.network)
+  const { poolInputs, poolOutputs, treasuryOutputs } = buildPoolInputsOutputs(allocations, 'sell', provider.network)
+  const totalUserReceive = allocations.reduce((sum, allocation) => sum + allocation.supplyAmount, 0n)
 
   const { userUtxos: resolvedUserUtxos, utxoSourceAddress } = await resolveUserUtxos(
     fundingAddresses, provider, userUtxos, localSigner === undefined,
@@ -290,7 +292,9 @@ async function buildSellTransactionCore(
   // calculate required bch input amount, the exact fee is settled by the change output
   const tokenChangeAmount = userTokenInputTotal - amountToSell
   const tokenChangeDust = tokenChangeAmount > 0n ? 1000n : 0n
-  const feeReserve = calculateSelectionFeeReserve(allocations.length, feeRateSatsPerByte, userTokenInputs.length)
+  const feeReserve = calculateSelectionFeeReserve(
+    allocations.length - treasuryOutputs.length, feeRateSatsPerByte, userTokenInputs.length, treasuryOutputs.length
+  )
   // the sale proceeds and the BCH sitting on the token inputs already cover part of the fee
   const bchOnTokenInputs = userTokenInputs.reduce((sum, utxo) => sum + utxo.satoshis, 0n)
   const bchAlreadyAvailable = totalUserReceive + bchOnTokenInputs
@@ -310,14 +314,14 @@ async function buildSellTransactionCore(
     }
   }
 
-  // build transaction — cauldron inputs/outputs first (OP_INPUTINDEX constraint).
+  // build transaction — pool inputs/outputs first (OP_INPUTINDEX constraint).
   // The sale proceeds come back to the user in the BCH change output.
-  const outputs:Recipient[] = [...cauldronOutputs]
+  const outputs:Recipient[] = [...poolOutputs]
   if(tokenChangeAmount > 0n) outputs.push(tokenChangeOutput)
 
   const transactionBuilder = new TransactionBuilder({ provider, maximumFeeSatsPerByte: BUILDER_MAX_FEE_SATS_PER_BYTE })
-  for (const cauldronInput of cauldronInputs) {
-    transactionBuilder.addInput(cauldronInput.utxo, cauldronInput.unlocker)
+  for (const poolInput of poolInputs) {
+    transactionBuilder.addInput(poolInput.utxo, poolInput.unlocker)
   }
 
   let userInputs: { inputIndex: number; address: string }[] = []
@@ -330,10 +334,10 @@ async function buildSellTransactionCore(
   }
 
   transactionBuilder.addOutputs(outputs)
-  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte)
+  addBchChangeOutput(transactionBuilder, userAddressConfig.changeAddress, feeRateSatsPerByte, treasuryOutputs)
 
   // all input utxos for external fee calculation
-  const inputUtxos = [...cauldronInputs.map(cauldronInput => cauldronInput.utxo), ...userTokenInputs, ...bchInputUtxos]
+  const inputUtxos = [...poolInputs.map(poolInput => poolInput.utxo), ...userTokenInputs, ...bchInputUtxos]
   const totalFees = allocations.reduce((sum, allocation) => sum + allocation.feeAmount, 0n)
   return {
     transactionBuilder,
@@ -357,7 +361,7 @@ async function buildSellTransactionCore(
  * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
  */
 export async function prepareSellTokens(
-  pools:CauldronActivePool[],
+  pools:SwapPool[],
   amountToSell:bigint,
   userTokenAddress:string,
   signer:string | Uint8Array,
@@ -401,14 +405,14 @@ export async function prepareSellTokens(
  * @param userUtxos Pre-fetched user UTXOs tagged with their holding address; skips the internal fetch.
  * @param feeRateSatsPerByte Miner fee rate the transaction targets exactly. Defaults to 1.2 sat/byte.
  */
-export async function prepareSellTransaction(
-  pools: CauldronActivePool[],
+export async function prepareSellTransaction<Pool extends SwapPool>(
+  pools: Pool[],
   amountToSell: bigint,
   userAddressConfig: UserAddressConfig,
   provider: NetworkProvider = new ElectrumNetworkProvider('mainnet'),
   userUtxos?: TaggedUtxo[],
   feeRateSatsPerByte: number = DEFAULT_FEE_RATE_SATS_PER_BYTE,
-): Promise<PrepareSellTransactionResult> {
+): Promise<PrepareSellTransactionResult<Pool>> {
   const fundingAddresses = validateUserAddressConfig(userAddressConfig, provider.network)
   const {
     transactionBuilder,

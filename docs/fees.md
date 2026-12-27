@@ -13,7 +13,7 @@ The fee cannot be known before the transaction exists, and the transaction canno
 knowing how much BCH to gather. The SDK resolves that in two steps:
 
 1. **Selection** uses `calculateSelectionFeeReserve()`, a deliberate over-estimate built from measured
-   sizes — 193 bytes per cauldron input/output pair, 141 bytes per Schnorr-signed P2PKH input. Falling
+   sizes — 193 bytes per cauldron input/output pair, 271 bytes per guanaco pool, 141 bytes per Schnorr-signed P2PKH input. Falling
    short of the reserve alone is not fatal; only falling short of the genuinely required amount (the
    trade cost plus any new dust outputs) throws.
 2. **Settlement** happens once every other input and output is added. `addBchChangeOutput()` wraps
@@ -32,6 +32,10 @@ therefore ends with it:
 | `prepareSellTokens` | cauldron outputs, token change (if any), BCH change |
 | `prepareWithdrawAll` | token output, BCH change |
 | `prepareCreatePool` | pool UTXO, `OP_RETURN SUMMON`, token change (if any), BCH change |
+
+Trades that include Guanaco pools end with one treasury output per Guanaco pool instead, because the
+contract looks them up from the end of the transaction. The change is settled the same way and then moved in
+front of them, which does not affect the size or the fee.
 
 **The returned builder is locked.** CashScript refuses any further BCH input or output once a change
 output has been added, so a returned `transactionBuilder` can be inspected, signed and broadcast, but not

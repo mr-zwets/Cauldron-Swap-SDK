@@ -5,6 +5,8 @@ import type { SpendableUtxo, TransactionBuilder, WcSourceOutput } from 'cashscri
 export type CauldronNetwork = 'mainnet' | 'chipnet';
 
 export interface CauldronActivePool {
+  /** Absent on indexer responses: a pool without a protocol is a Cauldron pool. */
+  protocol?: 'cauldron';
   owner_p2pkh_addr: string;
   owner_pkh: string;
   sats: bigint;
@@ -15,8 +17,29 @@ export interface CauldronActivePool {
   txid: string;
 }
 
-export interface PoolAllocation {
-  pool: CauldronActivePool;
+/** Guanaco V1 fee tiers in basis points: 0.01%, 0.05%, 0.1%, 0.2%, 0.3%, 0.5% and 1%. */
+export type GuanacoFeeBps = 1 | 5 | 10 | 20 | 30 | 50 | 100;
+
+/** The owner and fee tier, which together determine a Guanaco pool's contract address. */
+export interface GuanacoContract {
+  owner_pkh: string;
+  fee_bps: GuanacoFeeBps;
+}
+
+export interface GuanacoActivePool extends GuanacoContract {
+  protocol: 'guanaco';
+  sats: bigint;
+  token_id: string;
+  tokens: bigint;
+  tx_pos: number;
+  txid: string;
+}
+
+/** Any pool the trading functions accept; pools of both protocols can be mixed in one array. */
+export type SwapPool = CauldronActivePool | GuanacoActivePool;
+
+export interface PoolAllocation<Pool extends SwapPool = CauldronActivePool> {
+  pool: Pool;
   demandAmount: bigint;
   supplyAmount: bigint;
   feeAmount: bigint;
@@ -69,15 +92,15 @@ export interface PrepareTransactionResult {
   inputUtxos: SpendableUtxo[];
 }
 
-export interface PrepareBuyTransactionResult extends PrepareTransactionResult {
-  allocations: PoolAllocation[];
+export interface PrepareBuyTransactionResult<Pool extends SwapPool = CauldronActivePool> extends PrepareTransactionResult {
+  allocations: PoolAllocation<Pool>[];
   totalSatsCost: bigint;
   totalFees: bigint;
   effectiveRate: number;
 }
 
-export interface PrepareSellTransactionResult extends PrepareTransactionResult {
-  allocations: PoolAllocation[];
+export interface PrepareSellTransactionResult<Pool extends SwapPool = CauldronActivePool> extends PrepareTransactionResult {
+  allocations: PoolAllocation<Pool>[];
   totalSatsReceived: bigint;
   totalFees: bigint;
   effectiveRate: number;

@@ -1,7 +1,8 @@
 import type { SpendableUtxo, Utxo } from 'cashscript';
 import { decodeCashAddress } from '@bitauth/libauth';
 import { cauldronLockingBytecodeHex } from './contract.js';
-import { type CauldronActivePool } from './interfaces.js';
+import { guanacoLockingBytecodeHex } from './guanacoContract.js';
+import type { SwapPool } from './interfaces.js';
 import { calculateFeePerUserInput } from './fees.js';
 import { InsufficientFundsError, InsufficientTokensError } from './errors.js';
 
@@ -79,12 +80,14 @@ export function gatherTokenUtxos<T extends Utxo>(userTokenUtxos: T[], requiredAm
   return { userTokenInputTotal, userTokenInputs }
 }
 
-export function convertPoolToUtxo(pool: CauldronActivePool): SpendableUtxo {
+export function convertPoolToUtxo(pool: SwapPool): SpendableUtxo {
   return {
     txid: pool.txid,
     vout: pool.tx_pos,
     satoshis: pool.sats,
-    lockingBytecode: cauldronLockingBytecodeHex(pool.owner_pkh),
+    lockingBytecode: pool.protocol === 'guanaco'
+      ? guanacoLockingBytecodeHex(pool.owner_pkh, pool.fee_bps)
+      : cauldronLockingBytecodeHex(pool.owner_pkh),
     token: {
       category: pool.token_id,
       amount: pool.tokens
