@@ -167,8 +167,6 @@ async function buildBuyTransactionCore(
     totalSatsCost: totalSupply,
     totalFees,
     effectiveRate: Number(totalSupply) / Number(amountToBuy),
-    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsCost` / `amountToBuy`. */
-    effectivePricePerToken: totalSupply / amountToBuy,
   }
 }
 
@@ -197,7 +195,6 @@ export async function prepareBuyTokens(
     totalSatsCost,
     totalFees,
     effectiveRate,
-    effectivePricePerToken,
   } = await buildBuyTransactionCore(
     pools, amountToBuy, userAddressConfig, [userTokenAddress], provider, taggedUserUtxos, feeRateSatsPerByte, signer,
   )
@@ -208,8 +205,6 @@ export async function prepareBuyTokens(
     totalSatsCost,
     totalFees,
     effectiveRate,
-    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsCost` / `amountToBuy`. */
-    effectivePricePerToken,
   }
 }
 
@@ -348,8 +343,6 @@ async function buildSellTransactionCore(
     totalSatsReceived: totalUserReceive,
     totalFees,
     effectiveRate: Number(totalUserReceive) / Number(amountToSell),
-    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsReceived` / `amountToSell`. */
-    effectivePricePerToken: totalUserReceive / amountToSell,
   }
 }
 
@@ -382,7 +375,6 @@ export async function prepareSellTokens(
     totalSatsReceived,
     totalFees,
     effectiveRate,
-    effectivePricePerToken,
   } = await buildSellTransactionCore(
     pools, amountToSell, userAddressConfig, [userTokenAddress], provider, taggedUserUtxos, feeRateSatsPerByte, signer,
   )
@@ -393,8 +385,6 @@ export async function prepareSellTokens(
     totalSatsReceived,
     totalFees,
     effectiveRate,
-    /** @deprecated Truncates to `0n` for sub-sat tokens; use `effectiveRate` or `totalSatsReceived` / `amountToSell`. */
-    effectivePricePerToken,
   }
 }
 

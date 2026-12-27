@@ -145,7 +145,6 @@ describe('Cauldron raw script & custom unlockers', () => {
     );
     expect(buyRes.effectiveRate).toBeGreaterThan(0.2);
     expect(buyRes.effectiveRate).toBeLessThan(0.202);
-    expect(buyRes.effectivePricePerToken).toBe(0n);
     expect(() => buyRes.transactionBuilder.debug()).not.toThrow();
     expectFeeRate(buyRes.transactionBuilder);
     await expect(buyRes.transactionBuilder.send()).resolves.toMatchObject({ txid: expect.any(String) });
@@ -163,7 +162,6 @@ describe('Cauldron raw script & custom unlockers', () => {
     );
     expect(sellRes.effectiveRate).toBeGreaterThan(0.198);
     expect(sellRes.effectiveRate).toBeLessThan(0.2);
-    expect(sellRes.effectivePricePerToken).toBe(0n);
     expect(() => sellRes.transactionBuilder.debug()).not.toThrow();
     expectFeeRate(sellRes.transactionBuilder);
     await expect(sellRes.transactionBuilder.send()).resolves.toMatchObject({ txid: expect.any(String) });
