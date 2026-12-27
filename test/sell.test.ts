@@ -15,9 +15,9 @@ const testUserWif = "KxjDY9xhYKGGCygpxUBpCp3QUBqY8kmUf2F1TE1P2Wr3eYuNWwjD"
 const testFuruPool: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345",
   owner_pkh: "ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06",
-  sats: 587793838,
+  sats: 587793838n,
   token_id: "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea",
-  tokens: 4363102,
+  tokens: 4363102n,
   tx_pos: 0,
   txid: "aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb"
 }
@@ -62,7 +62,7 @@ describe('prepareSellTokens', () => {
 
   test('should fail when the proceeds do not cover the fee', async() => {
     // a pool priced at ~0.001 sats per token, so selling 100 tokens returns almost nothing
-    const dustPricedPool: CauldronActivePool = { ...testFuruPool, sats: 100_000, tokens: 100_000_000 }
+    const dustPricedPool: CauldronActivePool = { ...testFuruPool, sats: 100_000n, tokens: 100_000_000n }
     const provider = setupSellTx([
       randomUtxo({ satoshis: 546n, token: { category: dustPricedPool.token_id, amount: 500n } }),
     ], dustPricedPool)

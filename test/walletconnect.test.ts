@@ -144,9 +144,9 @@ const TOKEN_ID = 'd9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96
 const poolA: CauldronActivePool = {
   owner_p2pkh_addr: 'bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345',
   owner_pkh: 'ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06',
-  sats: 587_793_838,
+  sats: 587_793_838n,
   token_id: TOKEN_ID,
-  tokens: 4_363_102,
+  tokens: 4_363_102n,
   tx_pos: 0,
   txid: 'aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb',
 };
@@ -154,9 +154,9 @@ const poolA: CauldronActivePool = {
 const poolB: CauldronActivePool = {
   owner_p2pkh_addr: 'bitcoincash:zps99uejnueu4dsv0dd2m9u9uzxntg66nymvueqaan',
   owner_pkh: '6052f3329f33cab60c7b5aad9785e08d35a35a99',
-  sats: 260_000_000,
+  sats: 260_000_000n,
   token_id: TOKEN_ID,
-  tokens: 2_000_000,
+  tokens: 2_000_000n,
   tx_pos: 1,
   txid: 'bb294fc3a3f8c1d844099f042397cc1058d012dfd23ce2c7e0d961ef035f5cc0',
 };
@@ -398,7 +398,7 @@ describe('WizardConnect HD wallet transactions', () => {
   });
 
   test('HD sell pulls extra BCH from another path when proceeds do not cover fee', async () => {
-    const dustPricedPool: CauldronActivePool = { ...poolA, sats: 100_000, tokens: 100_000_000 };
+    const dustPricedPool: CauldronActivePool = { ...poolA, sats: 100_000n, tokens: 100_000_000n };
     const wallet = new WizardWallet('hd-sell-extra-bch');
     const provider = setupMockProvider([dustPricedPool]);
     provider.addUtxo(wallet.receive(3), randomUtxo({
@@ -692,8 +692,8 @@ describe('Fee rates, typed errors, and validation', () => {
   test('sub-sat token buy and sell report accurate effectiveRate and pass VM validation', async () => {
     const subSatPool: CauldronActivePool = {
       ...poolA,
-      sats: 10_000_000,
-      tokens: 1_000_000_000,
+      sats: 10_000_000n,
+      tokens: 1_000_000_000n,
     };
     const wallet = new WizardWallet('wc-subsat');
     const provider = setupMockProvider([subSatPool]);

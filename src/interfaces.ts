@@ -4,16 +4,13 @@ import type { SpendableUtxo, TransactionBuilder, WcSourceOutput } from 'cashscri
 /** The networks Cauldron runs an indexer for. */
 export type CauldronNetwork = 'mainnet' | 'chipnet';
 
-export interface CauldronGetActivePools {
-  active: CauldronActivePool[]
-}
-
 export interface CauldronActivePool {
   owner_p2pkh_addr: string;
   owner_pkh: string;
-  sats: number;
+  sats: bigint;
   token_id: string;
-  tokens: number;
+  /** Token amount in base units, up to the 64-bit maximum of 2^63 - 1. */
+  tokens: bigint;
   tx_pos: number;
   txid: string;
 }

@@ -17,9 +17,9 @@ const tokenId = "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96e
 const testPool1: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345",
   owner_pkh: "ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06",
-  sats: 587793838,
+  sats: 587793838n,
   token_id: tokenId,
-  tokens: 4363102,
+  tokens: 4363102n,
   tx_pos: 0,
   txid: "aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb"
 }
@@ -27,9 +27,9 @@ const testPool1: CauldronActivePool = {
 const testPool2: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6",
   owner_pkh: "0000000000000000000000000000000000000001",
-  sats: 300_000_000,
+  sats: 300_000_000n,
   token_id: tokenId,
-  tokens: 3_000_000,
+  tokens: 3_000_000n,
   tx_pos: 0,
   txid: "bb283eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4cc"
 }
@@ -37,9 +37,9 @@ const testPool2: CauldronActivePool = {
 const testPool3: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6",
   owner_pkh: "0000000000000000000000000000000000000002",
-  sats: 200_000_000,
+  sats: 200_000_000n,
   token_id: tokenId,
-  tokens: 2_000_000,
+  tokens: 2_000_000n,
   tx_pos: 0,
   txid: "cc383eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4dd"
 }

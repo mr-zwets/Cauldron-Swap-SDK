@@ -55,15 +55,15 @@ const amountToBuy = 100_000n
 const cauldronPools = await getCauldronPools(furuTokenId)
 
 // pass all pools — the SDK optimally splits the trade across pools
-const { transactionBuilder, totalSatsCost, totalFees, effectivePricePerToken } = await prepareBuyTokens(
+const { transactionBuilder, totalSatsCost, totalFees, effectiveRate } = await prepareBuyTokens(
   cauldronPools,
   amountToBuy,
   userTokenAddress,
   signer
 )
 
-// review the effective price before broadcasting
-console.log(`Cost: ${totalSatsCost} sats (${totalFees} fees), ${effectivePricePerToken} sats/token`)
+// review the effective rate before broadcasting
+console.log(`Cost: ${totalSatsCost} sats (${totalFees} fees), ${effectiveRate} sats/token`)
 
 const txDetails = await transactionBuilder.send()
 ```
@@ -80,15 +80,15 @@ const amountToSell = 100_000n
 const cauldronPools = await getCauldronPools(furuTokenId)
 
 // pass all pools — the SDK optimally splits the trade across pools
-const { transactionBuilder, totalSatsReceived, totalFees, effectivePricePerToken } = await prepareSellTokens(
+const { transactionBuilder, totalSatsReceived, totalFees, effectiveRate } = await prepareSellTokens(
   cauldronPools,
   amountToSell,
   userTokenAddress,
   signer
 )
 
-// review the effective price before broadcasting
-console.log(`Receive: ${totalSatsReceived} sats (${totalFees} fees), ${effectivePricePerToken} sats/token`)
+// review the effective rate before broadcasting
+console.log(`Receive: ${totalSatsReceived} sats (${totalFees} fees), ${effectiveRate} sats/token`)
 
 const txDetails = await transactionBuilder.send()
 ```

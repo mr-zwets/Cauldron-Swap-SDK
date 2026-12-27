@@ -11,7 +11,7 @@ import {
 } from '../src/index.js';
 import {
   assertValidFeeRate,
-  BUILDER_MAX_FEE_SATS_PER_BYTE,
+  MAX_FEE_RATE_SATS_PER_BYTE,
   calculateFeeForSize,
   calculateFeePerUserInput,
   calculateSelectionFeeReserve,
@@ -34,9 +34,9 @@ const testUserPkh = "6052f3329f33cab60c7b5aad9785e08d35a35a99"
 const testFuruPool: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345",
   owner_pkh: "ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06",
-  sats: 587793838,
+  sats: 587793838n,
   token_id: "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea",
-  tokens: 4363102,
+  tokens: 4363102n,
   tx_pos: 0,
   txid: "aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb"
 }
@@ -86,9 +86,9 @@ describe('fee rate helpers', () => {
     expect(() => assertValidFeeRate(NaN)).toThrow(/at least 1/)
   })
 
-  test('assertValidFeeRate rejects rates at or above the builder cap', () => {
-    expect(() => assertValidFeeRate(BUILDER_MAX_FEE_SATS_PER_BYTE)).toThrow(/below the builder's cap/)
-    expect(() => assertValidFeeRate(BUILDER_MAX_FEE_SATS_PER_BYTE + 1)).toThrow(/below the builder's cap/)
+  test('assertValidFeeRate rejects rates at or above the maximum', () => {
+    expect(() => assertValidFeeRate(MAX_FEE_RATE_SATS_PER_BYTE)).toThrow(/must stay below 10/)
+    expect(() => assertValidFeeRate(MAX_FEE_RATE_SATS_PER_BYTE + 1)).toThrow(/must stay below 10/)
   })
 
   test('assertValidFeeRate accepts the default and the bounds in between', () => {
@@ -180,7 +180,7 @@ describe('prepare functions target the configured fee rate', () => {
   })
 
   test('a withdrawal from a pool below the dust limit pays the remainder to the miner', async () => {
-    const tinyPool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats: 1600, tokens: 100 }
+    const tinyPool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats: 1600n, tokens: 100n }
     const provider = setupProvider([tinyPool], [])
 
     const { transactionBuilder } = await prepareWithdrawAll(
@@ -191,6 +191,20 @@ describe('prepare functions target the configured fee rate', () => {
     // only the token output survives, the 1600 - 1000 sat remainder cannot be paid out
     expect(transactionBuilder.outputs.length).toBe(1)
     expect(transactionBuilder.calculateTransactionFee().feeSats).toBe(600n)
+  })
+
+  test('dropped change never pushes a transaction over the builder cap', async () => {
+    // a withdrawal is the smallest transaction, so the change that is dropped weighs the most there
+    let droppedChangeCount = 0
+    for (let sats = 4100n; sats < 5200n; sats += 20n) {
+      const pool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats }
+      const { transactionBuilder } = await prepareWithdrawAll(
+        pool, testUserTokenAddress, testUserWif, setupProvider([pool], []), 9.99
+      )
+      expect(() => transactionBuilder.build()).not.toThrow()
+      if (transactionBuilder.outputs.length === 1) droppedChangeCount += 1
+    }
+    expect(droppedChangeCount).toBeGreaterThan(10)
   })
 
   test('a shortfall in bch throws a typed error carrying the missing amount', async () => {
@@ -228,7 +242,7 @@ describe('prepare functions target the configured fee rate', () => {
 
   test('a fee shortfall throws a typed error carrying the missing amount', async () => {
     // the pool cannot pay the miner fee out of its own 700 sats once the token output is funded
-    const tinyPool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats: 700, tokens: 100 }
+    const tinyPool: CauldronActivePool = { ...testFuruPool, owner_pkh: testUserPkh, sats: 700n, tokens: 100n }
     const provider = setupProvider([tinyPool], [])
 
     const error = await prepareWithdrawAll(

@@ -2,8 +2,7 @@
 
 Every prepare function targets an exact fee rate and settles it from the serialized transaction size, so
 the fee is always `ceil(rate × size)` satoshis. The default is **1.2 sats/byte**, just above the 1
-sat/byte relay floor. The rate must be at least 1 and below 10 sats/byte, which the builders pass to
-CashScript as a `maximumFeeSatsPerByte` safety cap.
+sat/byte relay floor. The rate must be at least 1 and below 10 sats/byte.
 
 For how to set the rate, see the Miner Fees section of the [README](../README.md#miner-fees). This
 document covers the consequences worth knowing before building on top of the returned transaction.
