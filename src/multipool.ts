@@ -31,11 +31,11 @@ export function ceilDiv(numerator: bigint, denominator: bigint): bigint {
  */
 export function calcBuyFromPool(pool: CauldronActivePool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
   if (demandTokens === 0n) return { supplyAmount: 0n, feeAmount: 0n };
-  const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
-  const newTokens = BigInt(pool.tokens) - demandTokens;
+  const poolConstantK = pool.tokens * pool.sats;
+  const newTokens = pool.tokens - demandTokens;
   if (newTokens <= 0n) throw new Error('Cannot buy more tokens than pool has');
   const newSatsExclFee = ceilDiv(poolConstantK, newTokens);
-  const tradeValue = newSatsExclFee - BigInt(pool.sats);
+  const tradeValue = newSatsExclFee - pool.sats;
   // The contract computes fee on the total sats delta (which includes the fee),
   // so we solve: fee = ceil(3 * tradeValue / 997)
   const feeAmount = ceilDiv(tradeValue * 3n, 997n);
@@ -48,10 +48,10 @@ export function calcBuyFromPool(pool: CauldronActivePool, demandTokens: bigint):
  */
 export function calcSellToPool(pool: CauldronActivePool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
   if (demandTokens === 0n) return { supplyAmount: 0n, feeAmount: 0n };
-  const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
-  const newTokens = BigInt(pool.tokens) + demandTokens;
+  const poolConstantK = pool.tokens * pool.sats;
+  const newTokens = pool.tokens + demandTokens;
   const newSatsExclFee = ceilDiv(poolConstantK, newTokens);
-  const tradeValue = BigInt(pool.sats) - newSatsExclFee;
+  const tradeValue = pool.sats - newSatsExclFee;
   if (tradeValue <= 0n) return { supplyAmount: 0n, feeAmount: 0n };
   const feeAmount = tradeValue * 3n / 1000n;
   const supplyAmount = tradeValue - feeAmount;
@@ -73,8 +73,8 @@ function solveAllocations(
   const isBuy = direction === 'buy';
   const tokensDelta = isBuy ? -totalTokens : totalTokens;
   const poolStates = pools.map(pool => {
-    const tokens = BigInt(pool.tokens);
-    const poolConstantK = tokens * BigInt(pool.sats);
+    const tokens = pool.tokens;
+    const poolConstantK = tokens * pool.sats;
     return { pool, tokens, poolConstantK, root: isqrt(poolConstantK << (2n * ROOT_PRECISION_BITS)), newTokens: tokens };
   });
 
@@ -129,7 +129,7 @@ function solveAllocations(
 
 function solveBuyAllocations(pools: CauldronActivePool[], totalTokensToBuy: bigint) {
   // At least 1 token has to stay in each pool
-  const totalLiquidity = pools.reduce((sum, pool) => sum + BigInt(pool.tokens) - 1n, 0n);
+  const totalLiquidity = pools.reduce((sum, pool) => sum + pool.tokens - 1n, 0n);
   if (totalLiquidity < totalTokensToBuy) {
     throw new Error('Insufficient liquidity across all pools');
   }
@@ -143,7 +143,7 @@ function solveSellAllocations(pools: CauldronActivePool[], totalTokensToSell: bi
   while (usablePools.length > 0) {
     const allocations = solveAllocations(usablePools, totalTokensToSell, 'sell');
     const drainedPools = new Set(allocations
-      .filter(({ pool, demand }) => BigInt(pool.sats) - calcSellToPool(pool, demand).supplyAmount < POOL_OUTPUT_DUST)
+      .filter(({ pool, demand }) => pool.sats - calcSellToPool(pool, demand).supplyAmount < POOL_OUTPUT_DUST)
       .map(allocation => allocation.pool));
     if (drainedPools.size === 0) return allocations;
     usablePools = usablePools.filter(pool => !drainedPools.has(pool));
@@ -158,8 +158,8 @@ function solveSellAllocations(pools: CauldronActivePool[], totalTokensToSell: bi
 export function bestMarginalBuyRate(pools: CauldronActivePool[]): number | undefined {
   let best = Number.POSITIVE_INFINITY;
   for (const pool of pools) {
-    if (pool.tokens <= 0) continue;
-    const rate = pool.sats / pool.tokens;
+    if (pool.tokens <= 0n) continue;
+    const rate = Number(pool.sats) / Number(pool.tokens);
     if (rate < best) best = rate;
   }
   return Number.isFinite(best) ? best : undefined;
@@ -172,8 +172,8 @@ export function bestMarginalBuyRate(pools: CauldronActivePool[]): number | undef
 export function bestMarginalSellRate(pools: CauldronActivePool[]): number | undefined {
   let best = 0;
   for (const pool of pools) {
-    if (pool.tokens <= 0) continue;
-    const rate = pool.sats / pool.tokens;
+    if (pool.tokens <= 0n) continue;
+    const rate = Number(pool.sats) / Number(pool.tokens);
     if (rate > best) best = rate;
   }
   return best > 0 ? best : undefined;
@@ -253,11 +253,11 @@ export function computeMarginalBuyImpact(
   let after = Number.POSITIVE_INFINITY;
   for (const alloc of allocations) {
     const pool = alloc.pool;
-    const newTokens = BigInt(pool.tokens) - alloc.demandAmount;
+    const newTokens = pool.tokens - alloc.demandAmount;
     if (newTokens <= 0n) continue;
-    const k = BigInt(pool.tokens) * BigInt(pool.sats);
+    const k = pool.tokens * pool.sats;
     const newSatsExclFee = ceilDiv(k, newTokens);
-    const tradeValue = newSatsExclFee - BigInt(pool.sats);
+    const tradeValue = newSatsExclFee - pool.sats;
     const fee = ceilDiv(tradeValue * 3n, 997n);
     const newSats = newSatsExclFee + fee;
     const rate = Number(newSats) / Number(newTokens);
@@ -286,10 +286,10 @@ export function computeMarginalSellImpact(
   let after = 0;
   for (const alloc of allocations) {
     const pool = alloc.pool;
-    const newTokens = BigInt(pool.tokens) + alloc.demandAmount;
-    const k = BigInt(pool.tokens) * BigInt(pool.sats);
+    const newTokens = pool.tokens + alloc.demandAmount;
+    const k = pool.tokens * pool.sats;
     const newSatsExclFee = ceilDiv(k, newTokens);
-    const tradeValue = BigInt(pool.sats) - newSatsExclFee;
+    const tradeValue = pool.sats - newSatsExclFee;
     if (tradeValue <= 0n) continue;
     const fee = tradeValue * 3n / 1000n;
     const newSats = newSatsExclFee + fee;
@@ -365,8 +365,8 @@ export function computeBuyAmountBelowRate(
 
   let totalAmount = 0n;
   for (const pool of pools) {
-    const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
-    const tokens = BigInt(pool.tokens);
+    const poolConstantK = pool.tokens * pool.sats;
+    const tokens = pool.tokens;
     const target = poolConstantK * denEff;
     let tokensAtLimit = isqrt(target / numEff);
     // Ceiling so remaining marginal rate K / tokensAtLimit^2 never exceeds the limit
@@ -399,8 +399,8 @@ export function computeSellAmountAboveRate(
 
   let totalAmount = 0n;
   for (const pool of pools) {
-    const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats);
-    const tokens = BigInt(pool.tokens);
+    const poolConstantK = pool.tokens * pool.sats;
+    const tokens = pool.tokens;
     // Floor so remaining marginal rate K / tokensAtLimit^2 stays at or above the limit
     const tokensAtLimit = isqrt((poolConstantK * denEff) / numEff);
     if (tokensAtLimit > tokens) {

@@ -83,11 +83,11 @@ export function convertPoolToUtxo(pool: CauldronActivePool): SpendableUtxo {
   return {
     txid: pool.txid,
     vout: pool.tx_pos,
-    satoshis: BigInt(pool.sats),
+    satoshis: pool.sats,
     lockingBytecode: cauldronLockingBytecodeHex(pool.owner_pkh),
     token: {
       category: pool.token_id,
-      amount: BigInt(pool.tokens)
+      amount: pool.tokens
     }
   }
 }

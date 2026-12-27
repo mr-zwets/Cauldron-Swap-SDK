@@ -55,15 +55,15 @@ function buildCauldronInputsOutputs(
     const poolTokenAddress = cauldronPoolTokenAddress(pool.owner_pkh, network)
 
     // calculate new pool state after trade
-    const poolConstantK = BigInt(pool.tokens) * BigInt(pool.sats)
+    const poolConstantK = pool.tokens * pool.sats
     let newTokens:bigint
     let tradeValue:bigint
     if(direction === 'buy'){
-      newTokens = BigInt(pool.tokens) - allocation.demandAmount
-      tradeValue = ceilDiv(poolConstantK, newTokens) - BigInt(pool.sats)
+      newTokens = pool.tokens - allocation.demandAmount
+      tradeValue = ceilDiv(poolConstantK, newTokens) - pool.sats
     } else {
-      newTokens = BigInt(pool.tokens) + allocation.demandAmount
-      tradeValue = BigInt(pool.sats) - ceilDiv(poolConstantK, newTokens)
+      newTokens = pool.tokens + allocation.demandAmount
+      tradeValue = pool.sats - ceilDiv(poolConstantK, newTokens)
     }
     // apply 0.3% swap fee
     // For buys: the contract computes fee on the total sats delta (which includes the fee),
@@ -482,7 +482,7 @@ export async function prepareWithdrawAll(
     amount: 1000n,
     token: {
       category: pool.token_id,
-      amount: BigInt(pool.tokens)
+      amount: pool.tokens
     }
   }
 

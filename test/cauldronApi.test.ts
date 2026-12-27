@@ -34,6 +34,20 @@ describe('Cauldron API Test', () => {
     }
   });
 
+  it('keeps 64-bit token amounts exact', async () => {
+    const response = '{"active":[{"owner_pkh":"ab","sats":280464,"tokens":5105848520609195501,"tx_pos":2},'
+      + '{"owner_pkh":"cd", "sats": 1000, "tokens": 9223372036854775807, "tx_pos":0}]}';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(response));
+    try {
+      expect(await getCauldronPools('abcd')).toEqual([
+        { owner_pkh: 'ab', sats: 280464n, tokens: 5105848520609195501n, tx_pos: 2 },
+        { owner_pkh: 'cd', sats: 1000n, tokens: 9223372036854775807n, tx_pos: 0 },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('throws descriptive error on non-OK HTTP response', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response('Bad Gateway', { status: 502, statusText: 'Bad Gateway' }),

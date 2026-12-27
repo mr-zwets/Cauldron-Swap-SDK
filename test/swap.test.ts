@@ -15,9 +15,9 @@ const testUserWif = "KxjDY9xhYKGGCygpxUBpCp3QUBqY8kmUf2F1TE1P2Wr3eYuNWwjD"
 const testFuruPool: CauldronActivePool = {
   owner_p2pkh_addr: "bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345",
   owner_pkh: "ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06",
-  sats: 587793838,
+  sats: 587793838n,
   token_id: "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea",
-  tokens: 4363102,
+  tokens: 4363102n,
   tx_pos: 0,
   txid: "aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb"
 }
@@ -81,9 +81,9 @@ describe('prepareBuyTokens', () => {
     const smallPool: CauldronActivePool = {
       owner_p2pkh_addr: "bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345",
       owner_pkh: "ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06",
-      sats: 1_000_000,
+      sats: 1_000_000n,
       token_id: "d9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea",
-      tokens: 1_000,
+      tokens: 1_000n,
       tx_pos: 0,
       txid: "aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb"
     }

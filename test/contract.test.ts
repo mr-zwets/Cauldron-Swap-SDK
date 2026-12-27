@@ -27,9 +27,9 @@ const testUserPkh = '6052f3329f33cab60c7b5aad9785e08d35a35a99';
 const testFuruPool: CauldronActivePool = {
   owner_p2pkh_addr: 'bitcoincash:zr8g5yrw0vzdc2evjgpjfwlsrn67d5wtqcjhnwf345',
   owner_pkh: 'ce8a106e7b04dc2b2c920324bbf01cf5e6d1cb06',
-  sats: 587793838,
+  sats: 587793838n,
   token_id: 'd9ab24ed15a7846cc3d9e004aa5cb976860f13dac1ead05784ee4f4622af96ea',
-  tokens: 4363102,
+  tokens: 4363102n,
   tx_pos: 0,
   txid: 'aa183eb292e7b0c733988e931286bb0f47cf01cec12bd1b6d9c850def024e4bb',
 };
@@ -119,7 +119,7 @@ describe('Cauldron raw script & custom unlockers', () => {
       .addOutput({
         to: testUserTokenAddress,
         amount: 1000n,
-        token: { category: ownedPool.token_id, amount: BigInt(ownedPool.tokens) },
+        token: { category: ownedPool.token_id, amount: ownedPool.tokens },
       })
       .addBchChangeOutputIfNeeded({ to: testUserTokenAddress, feeRate: 1 });
 
@@ -131,8 +131,8 @@ describe('Cauldron raw script & custom unlockers', () => {
     // 6-decimal stablecoin pool at 0.2 sats/base-unit (100 BCH vs 50,000 PUSD)
     const subSatPool: CauldronActivePool = {
       ...testFuruPool,
-      sats: 10_000_000_000,
-      tokens: 50_000_000_000,
+      sats: 10_000_000_000n,
+      tokens: 50_000_000_000n,
     };
 
     const buyProvider = new MockNetworkProvider();
