@@ -692,8 +692,8 @@ packages:
     engines: {node: '>=20.11'}
     hasBin: true
 
-  ws@8.18.3:
-    resolution: {integrity: sha512-PEIGCY5tSlUt50cqyMXfCzX+oOPqN0vuGqWzbcJ2xvnkzkq46oOpz7dQaTDBdfICb4N14+GARUDw2XV2N4tvzg==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -738,12 +738,12 @@ snapshots:
     dependencies:
       '@electrum-cash/debug-logs': 1.0.0
       '@electrum-cash/socket': 4.2.0
-      '@monsterbitar/isomorphic-ws': 5.3.1(ws@8.18.3)
+      '@monsterbitar/isomorphic-ws': 5.3.1(ws@8.23.4)
       '@types/ws': 8.18.1
       async-mutex: 0.5.0
       eventemitter3: 5.0.1
       lossless-json: 4.3.0
-      ws: 8.18.3
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -836,9 +836,9 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@monsterbitar/isomorphic-ws@5.3.1(ws@8.18.3)':
+  '@monsterbitar/isomorphic-ws@5.3.1(ws@8.23.4)':
     dependencies:
-      ws: 8.18.3
+      ws: 8.23.4
 
   '@rollup/rollup-android-arm-eabi@4.53.5':
     optional: true
@@ -1197,4 +1197,4 @@ snapshots:
 
   why-is-node-running@3.2.1: {}
 
-  ws@8.18.3: {}
+  ws@8.23.4: {}

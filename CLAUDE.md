@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 TypeScript SDK for interacting with Cauldron liquidity pools on Bitcoin Cash (BCH). Uses CashScript SDK to build and sign swap/withdrawal transactions, and the Cauldron indexer API to discover pools.
 
-**Status**: Early development, not yet published on npm.
+**Status**: Early development, published on npm as `@mr-zwets/cauldron-swap-sdk`.
 
 ## Commands
 
