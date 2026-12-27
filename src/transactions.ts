@@ -184,7 +184,10 @@ export async function prepareSellTokens(
   const { cauldronInputs, cauldronOutputs, totalUserReceive } = buildCauldronInputsOutputs(allocations, 'sell', provider.network)
 
   const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress);
-  const userTokenUtxos = resolvedUserUtxos.filter(utxo => utxo.token?.category === tokenId)
+  // an NFT on a token UTXO would be burned, so those are left alone
+  const userTokenUtxos = resolvedUserUtxos.filter(
+    utxo => utxo.token?.category === tokenId && !utxo.token.nft && utxo.token.amount > 0n
+  )
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
 
   // select token inputs
@@ -324,7 +327,10 @@ export async function prepareCreatePool(
 
   const resolvedUserUtxos = userUtxos ?? await provider.getUtxos(userTokenAddress)
   const userBchUtxos = resolvedUserUtxos.filter(utxo => !utxo.token)
-  const userTokenUtxos = resolvedUserUtxos.filter(utxo => utxo.token?.category === tokenId)
+  // an NFT on a token UTXO would be burned, so those are left alone
+  const userTokenUtxos = resolvedUserUtxos.filter(
+    utxo => utxo.token?.category === tokenId && !utxo.token.nft && utxo.token.amount > 0n
+  )
 
   // Select token inputs
   const { userTokenInputTotal, userTokenInputs } = gatherTokenUtxos(userTokenUtxos, tokenAmount)

@@ -1,6 +1,10 @@
 import type { CauldronActivePool, PoolAllocation } from './interfaces.js';
 
-const RATE_DENOMINATOR = 10n ** 13n;
+// Fixed-point precision of the square roots the split is computed from
+const ROOT_PRECISION_BITS = 64n;
+
+// Upper bound on the dust limit of a pool output, a pool holding less than this can not be recreated
+const POOL_OUTPUT_DUST = 705n;
 
 // Conservative max pools per transaction to stay within the 100KB consensus limit.
 // Each pool adds ~277 bytes (input + output), so 350 pools ≈ 97KB leaving room for user I/O.
@@ -54,234 +58,97 @@ export function calcSellToPool(pool: CauldronActivePool, demandTokens: bigint): 
   return { supplyAmount, feeAmount };
 }
 
-function marginalRate(poolConstantK: bigint, tokens: bigint): bigint {
-  return poolConstantK * RATE_DENOMINATOR / (tokens * tokens);
+/**
+ * Split a trade so that every used pool ends up at the same marginal rate.
+ *
+ * A pool's marginal rate is K / tokens^2, so at a shared rate its reserve is proportional to sqrt(K). The
+ * reserves of the used pools have to add up to their current total plus the trade, which gives each one
+ * directly: totalTokensAfter * sqrt(K) / sum of sqrt(K).
+ */
+function solveAllocations(
+  pools: CauldronActivePool[],
+  totalTokens: bigint,
+  direction: 'buy' | 'sell',
+): Array<{ pool: CauldronActivePool; demand: bigint }> {
+  const isBuy = direction === 'buy';
+  const tokensDelta = isBuy ? -totalTokens : totalTokens;
+  const poolStates = pools.map(pool => {
+    const tokens = BigInt(pool.tokens);
+    const poolConstantK = tokens * BigInt(pool.sats);
+    return { pool, tokens, poolConstantK, root: isqrt(poolConstantK << (2n * ROOT_PRECISION_BITS)), newTokens: tokens };
+  });
+
+  // Take pools from best to worst rate (root / tokens) for as long as the trade reaches the next one's rate
+  const bestFirst = poolStates.toSorted((first, second) => {
+    const rateDifference = first.root * second.tokens - second.root * first.tokens;
+    if (rateDifference === 0n) return 0;
+    return (rateDifference < 0n) === isBuy ? -1 : 1;
+  });
+  let usedCount = 0;
+  let rootSum = 0n;
+  let tokensAfter = tokensDelta;
+  for (const { root, tokens } of bestFirst) {
+    const tokensAtSharedRate = root * (tokensAfter + tokens);
+    const currentTokens = tokens * (rootSum + root);
+    if (isBuy ? tokensAtSharedRate >= currentTokens : tokensAtSharedRate <= currentTokens) break;
+    usedCount += 1;
+    rootSum += root;
+    tokensAfter += tokens;
+  }
+  for (const state of bestFirst.slice(0, usedCount)) {
+    const sharedRateTokens = state.root * tokensAfter / rootSum;
+    state.newTokens = sharedRateTokens > 0n ? sharedRateTokens : 1n;
+  }
+
+  // Rounding leaves the total off by less than one token per pool. Settle it a token at a time where it is
+  // worth the most: one more token in a pool frees up K / (newTokens * (newTokens + 1)) sats
+  let missingTokens = poolStates.reduce((sum, state) => sum + state.tokens - state.newTokens, tokensDelta);
+  while (missingTokens !== 0n) {
+    const isAdding = missingTokens > 0n;
+    let bestState: typeof poolStates[number] | undefined;
+    let bestDivisor = 0n;
+    for (const state of poolStates) {
+      if (isAdding ? isBuy && state.newTokens >= state.tokens : state.newTokens <= (isBuy ? 1n : state.tokens)) continue;
+      const divisor = state.newTokens * (isAdding ? state.newTokens + 1n : state.newTokens - 1n);
+      const rateDifference = bestState ? state.poolConstantK * bestDivisor - bestState.poolConstantK * divisor : 0n;
+      if (!bestState || (isAdding ? rateDifference > 0n : rateDifference < 0n)) {
+        bestState = state;
+        bestDivisor = divisor;
+      }
+    }
+    if (!bestState) throw new Error('Insufficient liquidity across all pools');
+    const step = isAdding ? 1n : -1n;
+    bestState.newTokens += step;
+    missingTokens -= step;
+  }
+
+  return poolStates
+    .map(({ pool, tokens, newTokens }) => ({ pool, demand: isBuy ? tokens - newTokens : newTokens - tokens }))
+    .filter(allocation => allocation.demand > 0n);
 }
 
-function solveBuyAllocations(
-  pools: CauldronActivePool[],
-  totalTokensToBuy: bigint
-): Array<{ pool: CauldronActivePool; demand: bigint }> {
-  const poolData = pools.map(pool => ({
-    pool,
-    poolConstantK: BigInt(pool.tokens) * BigInt(pool.sats),
-    tokens: BigInt(pool.tokens),
-  }));
-
-  // Check total liquidity (leave at least 1 token in each pool)
-  const totalLiquidity = poolData.reduce((sum, poolInfo) => sum + poolInfo.tokens - 1n, 0n);
+function solveBuyAllocations(pools: CauldronActivePool[], totalTokensToBuy: bigint) {
+  // At least 1 token has to stay in each pool
+  const totalLiquidity = pools.reduce((sum, pool) => sum + BigInt(pool.tokens) - 1n, 0n);
   if (totalLiquidity < totalTokensToBuy) {
     throw new Error('Insufficient liquidity across all pools');
   }
-
-  // Binary search on target marginal rate
-  // At rate r, pool i provides demand = tokens_i - isqrt(K_i * RD / r) (if positive)
-  // Higher rate → more demand
-  let low = 0n;
-  let high = poolData.reduce((maxRate, poolInfo) => {
-    const rate = poolInfo.poolConstantK * RATE_DENOMINATOR; // rate when pool has 1 token
-    return rate > maxRate ? rate : maxRate;
-  }, 0n);
-
-  while (high - low > 1n) {
-    const mid = (low + high) / 2n;
-    let totalDemand = 0n;
-    for (const poolInfo of poolData) {
-      const newTokens = isqrt(poolInfo.poolConstantK * RATE_DENOMINATOR / mid);
-      if (newTokens < poolInfo.tokens) {
-        totalDemand += poolInfo.tokens - newTokens;
-      }
-    }
-    if (totalDemand >= totalTokensToBuy) {
-      high = mid;
-    } else {
-      low = mid;
-    }
-  }
-
-  // Compute allocations at rate = high (gives demand >= target)
-  const allocations: Array<{ pool: CauldronActivePool; demand: bigint }> = [];
-  for (const poolInfo of poolData) {
-    const newTokens = isqrt(poolInfo.poolConstantK * RATE_DENOMINATOR / high);
-    if (newTokens < poolInfo.tokens) {
-      allocations.push({ pool: poolInfo.pool, demand: poolInfo.tokens - newTokens });
-    }
-  }
-
-  // Stepper: adjust total to exactly match target
-  let totalDemand = allocations.reduce((sum, allocation) => sum + allocation.demand, 0n);
-
-  // If overshot, remove 1 token at a time from pool with highest marginal rate
-  while (totalDemand > totalTokensToBuy) {
-    let worstIdx = 0;
-    let worstRate = -1n;
-    for (let idx = 0; idx < allocations.length; idx++) {
-      const allocation = allocations[idx];
-      const poolConstantK = BigInt(allocation.pool.tokens) * BigInt(allocation.pool.sats);
-      const newTokens = BigInt(allocation.pool.tokens) - allocation.demand;
-      const rate = marginalRate(poolConstantK, newTokens);
-      if (rate > worstRate) {
-        worstRate = rate;
-        worstIdx = idx;
-      }
-    }
-    allocations[worstIdx].demand -= 1n;
-    totalDemand -= 1n;
-    if (allocations[worstIdx].demand === 0n) {
-      allocations.splice(worstIdx, 1);
-    }
-  }
-
-  // If undershot, add 1 token at a time from pool with lowest next marginal rate
-  while (totalDemand < totalTokensToBuy) {
-    let bestIdx = -1;
-    let bestRate = 2n ** 128n;
-
-    for (let idx = 0; idx < allocations.length; idx++) {
-      const allocation = allocations[idx];
-      const poolConstantK = BigInt(allocation.pool.tokens) * BigInt(allocation.pool.sats);
-      const newTokens = BigInt(allocation.pool.tokens) - allocation.demand - 1n;
-      if (newTokens <= 0n) continue;
-      const rate = marginalRate(poolConstantK, newTokens);
-      if (rate < bestRate) {
-        bestRate = rate;
-        bestIdx = idx;
-      }
-    }
-
-    // Consider pools not yet in allocations
-    for (const poolInfo of poolData) {
-      if (allocations.some(allocation => allocation.pool === poolInfo.pool)) continue;
-      const rate = marginalRate(poolInfo.poolConstantK, poolInfo.tokens - 1n);
-      if (rate < bestRate) {
-        bestRate = rate;
-        allocations.push({ pool: poolInfo.pool, demand: 0n });
-        bestIdx = allocations.length - 1;
-      }
-    }
-
-    if (bestIdx === -1) throw new Error('Insufficient liquidity across all pools');
-    allocations[bestIdx].demand += 1n;
-    totalDemand += 1n;
-  }
-
-  return allocations.filter(allocation => allocation.demand > 0n);
+  return solveAllocations(pools, totalTokensToBuy, 'buy');
 }
 
-function solveSellAllocations(
-  pools: CauldronActivePool[],
-  totalTokensToSell: bigint
-): Array<{ pool: CauldronActivePool; demand: bigint }> {
-  const poolData = pools.map(pool => ({
-    pool,
-    poolConstantK: BigInt(pool.tokens) * BigInt(pool.sats),
-    tokens: BigInt(pool.tokens),
-  }));
-
-  // For selling: at rate r, pool i accepts: isqrt(K_i * RD / r) - tokens_i (if positive)
-  // Lower rate → more demand
-
-  // Binary search
-  let high = poolData.reduce((maxRate, poolInfo) => {
-    const rate = marginalRate(poolInfo.poolConstantK, poolInfo.tokens);
-    return rate > maxRate ? rate : maxRate;
-  }, 0n);
-  let low = 1n;
-
-  // Check if sufficient liquidity at minimum rate
-  let demandAtLow = 0n;
-  for (const poolInfo of poolData) {
-    const newTokens = isqrt(poolInfo.poolConstantK * RATE_DENOMINATOR / low);
-    if (newTokens > poolInfo.tokens) {
-      demandAtLow += newTokens - poolInfo.tokens;
-    }
+function solveSellAllocations(pools: CauldronActivePool[], totalTokensToSell: bigint) {
+  // A sell can not leave a pool below dust. Dropping one only lowers the rate, and so the BCH left in the
+  // others, further: pools that end up below dust never become usable again
+  let usablePools = pools;
+  while (usablePools.length > 0) {
+    const allocations = solveAllocations(usablePools, totalTokensToSell, 'sell');
+    const drainedPools = new Set(allocations
+      .filter(({ pool, demand }) => BigInt(pool.sats) - calcSellToPool(pool, demand).supplyAmount < POOL_OUTPUT_DUST)
+      .map(allocation => allocation.pool));
+    if (drainedPools.size === 0) return allocations;
+    usablePools = usablePools.filter(pool => !drainedPools.has(pool));
   }
-  if (demandAtLow < totalTokensToSell) {
-    throw new Error('Insufficient liquidity across all pools');
-  }
-
-  while (high - low > 1n) {
-    const mid = (low + high) / 2n;
-    let totalDemand = 0n;
-    for (const poolInfo of poolData) {
-      const newTokens = isqrt(poolInfo.poolConstantK * RATE_DENOMINATOR / mid);
-      if (newTokens > poolInfo.tokens) {
-        totalDemand += newTokens - poolInfo.tokens;
-      }
-    }
-    if (totalDemand >= totalTokensToSell) {
-      low = mid;
-    } else {
-      high = mid;
-    }
-  }
-
-  // Compute allocations at rate = low (gives demand >= target)
-  const allocations: Array<{ pool: CauldronActivePool; demand: bigint }> = [];
-  for (const poolInfo of poolData) {
-    const newTokens = isqrt(poolInfo.poolConstantK * RATE_DENOMINATOR / low);
-    if (newTokens > poolInfo.tokens) {
-      allocations.push({ pool: poolInfo.pool, demand: newTokens - poolInfo.tokens });
-    }
-  }
-
-  // Stepper: adjust total to exactly match target
-  let totalDemand = allocations.reduce((sum, allocation) => sum + allocation.demand, 0n);
-
-  // If overshot, remove 1 token from pool with lowest current marginal rate (worst for seller)
-  while (totalDemand > totalTokensToSell) {
-    let worstIdx = 0;
-    let worstRate = 2n ** 128n;
-    for (let idx = 0; idx < allocations.length; idx++) {
-      const allocation = allocations[idx];
-      const poolConstantK = BigInt(allocation.pool.tokens) * BigInt(allocation.pool.sats);
-      const newTokens = BigInt(allocation.pool.tokens) + allocation.demand;
-      const rate = marginalRate(poolConstantK, newTokens);
-      if (rate < worstRate) {
-        worstRate = rate;
-        worstIdx = idx;
-      }
-    }
-    allocations[worstIdx].demand -= 1n;
-    totalDemand -= 1n;
-    if (allocations[worstIdx].demand === 0n) {
-      allocations.splice(worstIdx, 1);
-    }
-  }
-
-  // If undershot, add 1 token to pool with highest next marginal rate (best for seller)
-  while (totalDemand < totalTokensToSell) {
-    let bestIdx = -1;
-    let bestRate = -1n;
-
-    for (let idx = 0; idx < allocations.length; idx++) {
-      const allocation = allocations[idx];
-      const poolConstantK = BigInt(allocation.pool.tokens) * BigInt(allocation.pool.sats);
-      const newTokens = BigInt(allocation.pool.tokens) + allocation.demand + 1n;
-      const rate = marginalRate(poolConstantK, newTokens);
-      if (rate > bestRate) {
-        bestRate = rate;
-        bestIdx = idx;
-      }
-    }
-
-    // Consider pools not yet in allocations
-    for (const poolInfo of poolData) {
-      if (allocations.some(allocation => allocation.pool === poolInfo.pool)) continue;
-      const rate = marginalRate(poolInfo.poolConstantK, poolInfo.tokens + 1n);
-      if (rate > bestRate) {
-        bestRate = rate;
-        allocations.push({ pool: poolInfo.pool, demand: 0n });
-        bestIdx = allocations.length - 1;
-      }
-    }
-
-    if (bestIdx === -1) throw new Error('Insufficient liquidity across all pools');
-    allocations[bestIdx].demand += 1n;
-    totalDemand += 1n;
-  }
-
-  return allocations.filter(allocation => allocation.demand > 0n);
+  throw new Error('Insufficient liquidity across all pools');
 }
 
 /**

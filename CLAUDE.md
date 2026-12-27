@@ -41,10 +41,10 @@ Cauldron is raw BCH Script that branches on `OP_DEPTH` (empty stack = swap, `[si
 
 ### Multi-pool optimal trading
 
-`prepareBuyTokens` and `prepareSellTokens` accept `CauldronActivePool[]` and a `bigint` amount. The trade is optimally split across pools using binary search on the marginal rate (constant product AMM math). The algorithm:
+`prepareBuyTokens` and `prepareSellTokens` accept `CauldronActivePool[]` and a `bigint` amount. The trade is optimally split across pools (constant product AMM math). The algorithm:
 
-1. Binary searches for the rate at which combined demand across all pools equals the target amount
-2. Uses a stepper to adjust rounding so the sum of allocations exactly matches the requested amount
+1. Computes the split at which every used pool ends up at the same marginal rate
+2. Settles rounding so the sum of allocations exactly matches the requested amount
 3. Eliminates pools whose savings don't justify the extra ~197 bytes of tx overhead
 4. Applies a hard cap (`MAX_POOLS_PER_TRANSACTION = 350`) to guarantee the transaction stays within BCH's 100KB consensus limit. The cap keeps the largest allocations and re-solves. Both `computeOptimalBuy` and `computeOptimalSell` accept an optional `maxPools` parameter to override the default.
 
