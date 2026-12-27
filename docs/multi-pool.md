@@ -6,14 +6,16 @@ Cauldron pools use a **constant product** formula (`K = tokens * sats`). Buying 
 
 ## Algorithm
 
-The optimal split is found using **binary search on the marginal rate**. At the optimal allocation, all used pools end up with the same marginal cost — this is the mathematically optimal solution for constant product AMMs.
+At the optimal allocation, all used pools end up with the same marginal rate — this is the mathematically optimal solution for constant product AMMs, and it can be computed directly.
 
 ### Steps
 
-1. **Binary search**: Find the target marginal rate where the combined demand across all pools equals the requested trade amount. Each pool's contribution at a given rate is derived from `new_tokens = isqrt(K * RATE_DENOMINATOR / rate)`.
-2. **Stepper**: After the binary search converges, fine-tune by adding or removing 1 token at a time from the pool with the best or worst marginal rate, until the total exactly matches the requested amount.
+1. **Split**: A pool's marginal rate is `K / tokens²`, so pools at the same rate hold tokens in proportion to `sqrt(K)`. Pools are taken from best to worst rate for as long as the trade reaches the next pool's rate, and the used pools' combined tokens after the trade are divided in that proportion.
+2. **Rounding**: The result is off by less than one token per pool. The difference is settled one token at a time in the pool where that token is worth the most, until the total exactly matches the requested amount.
 3. **Pool elimination**: Each additional pool adds ~197 bytes to the transaction. If a pool's cost savings don't exceed its byte overhead, it gets dropped and the trade is re-solved with the remaining pools.
 4. **Pool cap**: A hard cap (`MAX_POOLS_PER_TRANSACTION = 350`) ensures the transaction stays within BCH's 100KB consensus size limit. If the allocation still exceeds the cap after elimination, the largest allocations are kept and the trade is re-solved with just those pools.
+
+A sell never uses a pool it would leave below the dust limit, since such a pool output cannot be created.
 
 The algorithm uses bigint arithmetic throughout to avoid floating-point rounding issues.
 
