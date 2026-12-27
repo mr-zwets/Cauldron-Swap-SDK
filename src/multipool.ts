@@ -1,4 +1,7 @@
-import type { CauldronActivePool, PoolAllocation } from './interfaces.js';
+import type { CauldronActivePool, PoolAllocation, SwapPool } from './interfaces.js';
+import { buyFeeFactor, quoteBuy, quoteSell, sellFeeFactor } from './poolQuotes.js';
+
+export { ceilDiv } from './poolQuotes.js';
 
 // Fixed-point precision of the square roots the split is computed from
 const ROOT_PRECISION_BITS = 64n;
@@ -9,6 +12,8 @@ const POOL_OUTPUT_DUST = 705n;
 // Conservative max pools per transaction to stay within the 100KB consensus limit.
 // Each pool adds ~277 bytes (input + output), so 350 pools ≈ 97KB leaving room for user I/O.
 export const MAX_POOLS_PER_TRANSACTION = 350;
+// Guanaco pools are larger, this many take up about as much space as the maximum number of Cauldron pools
+const MAX_POOLS_WITH_GUANACO = 250;
 
 export function isqrt(value: bigint): bigint {
   if (value < 0n) throw new Error('isqrt of negative number');
@@ -22,60 +27,67 @@ export function isqrt(value: bigint): bigint {
   return current;
 }
 
-export function ceilDiv(numerator: bigint, denominator: bigint): bigint {
-  return (numerator + denominator - 1n) / denominator;
-}
-
 /**
- * Sats a buyer must supply (incl. 0.3% fee) to take `demandTokens` out of a single pool.
+ * Sats a buyer must supply (incl. pool fees) to take `demandTokens` out of a single pool.
  */
-export function calcBuyFromPool(pool: CauldronActivePool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
+export function calcBuyFromPool(pool: SwapPool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
   if (demandTokens === 0n) return { supplyAmount: 0n, feeAmount: 0n };
-  const poolConstantK = pool.tokens * pool.sats;
-  const newTokens = pool.tokens - demandTokens;
-  if (newTokens <= 0n) throw new Error('Cannot buy more tokens than pool has');
-  const newSatsExclFee = ceilDiv(poolConstantK, newTokens);
-  const tradeValue = newSatsExclFee - pool.sats;
-  // The contract computes fee on the total sats delta (which includes the fee),
-  // so we solve: fee = ceil(3 * tradeValue / 997)
-  const feeAmount = ceilDiv(tradeValue * 3n, 997n);
-  const supplyAmount = tradeValue + feeAmount;
+  const { supplyAmount, feeAmount } = quoteBuy(pool, demandTokens);
   return { supplyAmount, feeAmount };
 }
 
 /**
- * Sats a seller receives (net of 0.3% fee) when putting `demandTokens` into a single pool.
+ * Sats a seller receives (net of pool fees) when putting `demandTokens` into a single pool. Negative when
+ * a Guanaco sale is too small to pay for its own treasury output.
  */
-export function calcSellToPool(pool: CauldronActivePool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
+export function calcSellToPool(pool: SwapPool, demandTokens: bigint): { supplyAmount: bigint; feeAmount: bigint } {
   if (demandTokens === 0n) return { supplyAmount: 0n, feeAmount: 0n };
-  const poolConstantK = pool.tokens * pool.sats;
-  const newTokens = pool.tokens + demandTokens;
-  const newSatsExclFee = ceilDiv(poolConstantK, newTokens);
-  const tradeValue = pool.sats - newSatsExclFee;
-  if (tradeValue <= 0n) return { supplyAmount: 0n, feeAmount: 0n };
-  const feeAmount = tradeValue * 3n / 1000n;
-  const supplyAmount = tradeValue - feeAmount;
+  const { supplyAmount, feeAmount } = quoteSell(pool, demandTokens);
   return { supplyAmount, feeAmount };
 }
+
+// K used to compare marginal rates between pools, scaled by the pool's fee so that pools of different fee
+// tiers end up at the same rate after fees. Scaled relative to Cauldron, whose K is left as is
+function buyRateConstant(pool: SwapPool) {
+  const poolConstantK = pool.tokens * pool.sats;
+  if (pool.protocol !== 'guanaco') return poolConstantK;
+  const { numerator, denominator } = buyFeeFactor(pool);
+  return poolConstantK * numerator * 1000n / (denominator * 1003n);
+}
+
+function sellRateConstant(pool: SwapPool) {
+  const poolConstantK = pool.tokens * pool.sats;
+  if (pool.protocol !== 'guanaco') return poolConstantK;
+  const { numerator, denominator } = sellFeeFactor(pool);
+  return poolConstantK * numerator * 1000n / (denominator * 997n);
+}
+
+// Bytes a pool adds to the transaction, which dropping it would save
+function poolSizeBytes(pool: SwapPool) {
+  return pool.protocol === 'guanaco' ? 271n : 197n;
+}
+
+type Allocation<Pool extends SwapPool> = { pool: Pool; demand: bigint };
 
 /**
  * Split a trade so that every used pool ends up at the same marginal rate.
  *
  * A pool's marginal rate is K / tokens^2, so at a shared rate its reserve is proportional to sqrt(K). The
  * reserves of the used pools have to add up to their current total plus the trade, which gives each one
- * directly: totalTokensAfter * sqrt(K) / sum of sqrt(K).
+ * directly: totalTokensAfter * sqrt(K) / sum of sqrt(K). K is scaled by the pool's fee here, which makes it
+ * the rate after fees that ends up shared.
  */
-function solveAllocations(
-  pools: CauldronActivePool[],
+function solveAllocations<Pool extends SwapPool>(
+  pools: Pool[],
   totalTokens: bigint,
   direction: 'buy' | 'sell',
-): Array<{ pool: CauldronActivePool; demand: bigint }> {
+): Allocation<Pool>[] {
   const isBuy = direction === 'buy';
   const tokensDelta = isBuy ? -totalTokens : totalTokens;
   const poolStates = pools.map(pool => {
     const tokens = pool.tokens;
-    const poolConstantK = tokens * pool.sats;
-    return { pool, tokens, poolConstantK, root: isqrt(poolConstantK << (2n * ROOT_PRECISION_BITS)), newTokens: tokens };
+    const rateConstant = isBuy ? buyRateConstant(pool) : sellRateConstant(pool);
+    return { pool, tokens, rateConstant, root: isqrt(rateConstant << (2n * ROOT_PRECISION_BITS)), newTokens: tokens };
   });
 
   // Take pools from best to worst rate (root / tokens) for as long as the trade reaches the next one's rate
@@ -110,7 +122,7 @@ function solveAllocations(
     for (const state of poolStates) {
       if (isAdding ? isBuy && state.newTokens >= state.tokens : state.newTokens <= (isBuy ? 1n : state.tokens)) continue;
       const divisor = state.newTokens * (isAdding ? state.newTokens + 1n : state.newTokens - 1n);
-      const rateDifference = bestState ? state.poolConstantK * bestDivisor - bestState.poolConstantK * divisor : 0n;
+      const rateDifference = bestState ? state.rateConstant * bestDivisor - bestState.rateConstant * divisor : 0n;
       if (!bestState || (isAdding ? rateDifference > 0n : rateDifference < 0n)) {
         bestState = state;
         bestDivisor = divisor;
@@ -127,7 +139,7 @@ function solveAllocations(
     .filter(allocation => allocation.demand > 0n);
 }
 
-function solveBuyAllocations(pools: CauldronActivePool[], totalTokensToBuy: bigint) {
+function solveBuyAllocations<Pool extends SwapPool>(pools: Pool[], totalTokensToBuy: bigint) {
   // At least 1 token has to stay in each pool
   const totalLiquidity = pools.reduce((sum, pool) => sum + pool.tokens - 1n, 0n);
   if (totalLiquidity < totalTokensToBuy) {
@@ -136,14 +148,14 @@ function solveBuyAllocations(pools: CauldronActivePool[], totalTokensToBuy: bigi
   return solveAllocations(pools, totalTokensToBuy, 'buy');
 }
 
-function solveSellAllocations(pools: CauldronActivePool[], totalTokensToSell: bigint) {
+function solveSellAllocations<Pool extends SwapPool>(pools: Pool[], totalTokensToSell: bigint) {
   // A sell can not leave a pool below dust. Dropping one only lowers the rate, and so the BCH left in the
   // others, further: pools that end up below dust never become usable again
   let usablePools = pools;
   while (usablePools.length > 0) {
     const allocations = solveAllocations(usablePools, totalTokensToSell, 'sell');
     const drainedPools = new Set(allocations
-      .filter(({ pool, demand }) => pool.sats - calcSellToPool(pool, demand).supplyAmount < POOL_OUTPUT_DUST)
+      .filter(({ pool, demand }) => quoteSell(pool, demand).newPoolSats < POOL_OUTPUT_DUST)
       .map(allocation => allocation.pool));
     if (drainedPools.size === 0) return allocations;
     usablePools = usablePools.filter(pool => !drainedPools.has(pool));
@@ -155,7 +167,7 @@ function solveSellAllocations(pools: CauldronActivePool[], totalTokensToSell: bi
  * Cheapest pool's spot rate (sats per token) — what an infinitesimal buy would
  * pay before fees. Returns `undefined` when no pool has positive token reserves.
  */
-export function bestMarginalBuyRate(pools: CauldronActivePool[]): number | undefined {
+export function bestMarginalBuyRate(pools: SwapPool[]): number | undefined {
   let best = Number.POSITIVE_INFINITY;
   for (const pool of pools) {
     if (pool.tokens <= 0n) continue;
@@ -169,7 +181,7 @@ export function bestMarginalBuyRate(pools: CauldronActivePool[]): number | undef
  * Best pool's spot rate (sats per token) — what an infinitesimal sell would
  * receive before fees. Returns `undefined` when no pool has positive token reserves.
  */
-export function bestMarginalSellRate(pools: CauldronActivePool[]): number | undefined {
+export function bestMarginalSellRate(pools: SwapPool[]): number | undefined {
   let best = 0;
   for (const pool of pools) {
     if (pool.tokens <= 0n) continue;
@@ -192,8 +204,8 @@ export function bestMarginalSellRate(pools: CauldronActivePool[]): number | unde
  * by the Cauldron web UI.
  */
 export function computeEffectiveBuyImpact(
-  pools: CauldronActivePool[],
-  allocations: PoolAllocation[]
+  pools: SwapPool[],
+  allocations: PoolAllocation<SwapPool>[]
 ): number | undefined {
   const spot = bestMarginalBuyRate(pools);
   if (spot === undefined) return undefined;
@@ -218,8 +230,8 @@ export function computeEffectiveBuyImpact(
  * allocations or no pool has liquidity.
  */
 export function computeEffectiveSellImpact(
-  pools: CauldronActivePool[],
-  allocations: PoolAllocation[]
+  pools: SwapPool[],
+  allocations: PoolAllocation<SwapPool>[]
 ): number | undefined {
   const spot = bestMarginalSellRate(pools);
   if (spot === undefined) return undefined;
@@ -245,8 +257,8 @@ export function computeEffectiveSellImpact(
  * valid buys. Returns `undefined` when pool/allocation data is inconsistent.
  */
 export function computeMarginalBuyImpact(
-  pools: CauldronActivePool[],
-  allocations: PoolAllocation[]
+  pools: SwapPool[],
+  allocations: PoolAllocation<SwapPool>[]
 ): number | undefined {
   const before = bestMarginalBuyRate(pools);
   if (before === undefined) return undefined;
@@ -255,12 +267,8 @@ export function computeMarginalBuyImpact(
     const pool = alloc.pool;
     const newTokens = pool.tokens - alloc.demandAmount;
     if (newTokens <= 0n) continue;
-    const k = pool.tokens * pool.sats;
-    const newSatsExclFee = ceilDiv(k, newTokens);
-    const tradeValue = newSatsExclFee - pool.sats;
-    const fee = ceilDiv(tradeValue * 3n, 997n);
-    const newSats = newSatsExclFee + fee;
-    const rate = Number(newSats) / Number(newTokens);
+    const { newPoolSats } = quoteBuy(pool, alloc.demandAmount);
+    const rate = Number(newPoolSats) / Number(newTokens);
     if (rate < after) after = rate;
   }
   if (!Number.isFinite(after)) return undefined;
@@ -278,8 +286,8 @@ export function computeMarginalBuyImpact(
  * data is inconsistent.
  */
 export function computeMarginalSellImpact(
-  pools: CauldronActivePool[],
-  allocations: PoolAllocation[]
+  pools: SwapPool[],
+  allocations: PoolAllocation<SwapPool>[]
 ): number | undefined {
   const before = bestMarginalSellRate(pools);
   if (before === undefined) return undefined;
@@ -287,13 +295,9 @@ export function computeMarginalSellImpact(
   for (const alloc of allocations) {
     const pool = alloc.pool;
     const newTokens = pool.tokens + alloc.demandAmount;
-    const k = pool.tokens * pool.sats;
-    const newSatsExclFee = ceilDiv(k, newTokens);
-    const tradeValue = pool.sats - newSatsExclFee;
-    if (tradeValue <= 0n) continue;
-    const fee = tradeValue * 3n / 1000n;
-    const newSats = newSatsExclFee + fee;
-    const rate = Number(newSats) / Number(newTokens);
+    const { newPoolSats } = quoteSell(pool, alloc.demandAmount);
+    if (newPoolSats >= pool.sats) continue;
+    const rate = Number(newPoolSats) / Number(newTokens);
     if (rate > after) after = rate;
   }
   if (after <= 0) return undefined;
@@ -350,21 +354,20 @@ function normalizeRate(rate: SatsPerTokenRate, label: string): { sats: bigint; t
  * Max tokens buyable across `pools` before the marginal price exceeds `maxSatsPerToken`.
  */
 export function computeBuyAmountBelowRate(
-  pools: CauldronActivePool[],
+  pools: SwapPool[],
   maxSatsPerToken: SatsPerTokenRate,
   includeFees: boolean = true
 ): bigint {
   if (pools.length === 0) throw new Error('No pools provided');
   const { sats, tokens: rateTokens } = normalizeRate(maxSatsPerToken, 'maxSatsPerToken');
 
-  // The 0.3% fee makes the effective rate 1.003x the raw AMM rate.
-  // Solve at the fee-adjusted raw rate: (sats / rateTokens) * (1000 / 1003)
-  // without truncating small or sub-sat rates before taking the square root.
-  const numEff = includeFees ? sats * 1000n : sats;
-  const denEff = includeFees ? rateTokens * 1003n : rateTokens;
-
   let totalAmount = 0n;
   for (const pool of pools) {
+    // Fees make the effective rate higher than the raw AMM rate, so solve at the raw rate that ends up at
+    // the limit, without truncating small or sub-sat rates before taking the square root.
+    const feeFactor = buyFeeFactor(pool);
+    const numEff = includeFees ? sats * feeFactor.denominator : sats;
+    const denEff = includeFees ? rateTokens * feeFactor.numerator : rateTokens;
     const poolConstantK = pool.tokens * pool.sats;
     const tokens = pool.tokens;
     const target = poolConstantK * denEff;
@@ -384,21 +387,20 @@ export function computeBuyAmountBelowRate(
  * Max tokens sellable across `pools` before the marginal price drops below `minSatsPerToken`.
  */
 export function computeSellAmountAboveRate(
-  pools: CauldronActivePool[],
+  pools: SwapPool[],
   minSatsPerToken: SatsPerTokenRate,
   includeFees: boolean = true
 ): bigint {
   if (pools.length === 0) throw new Error('No pools provided');
   const { sats, tokens: rateTokens } = normalizeRate(minSatsPerToken, 'minSatsPerToken');
 
-  // The 0.3% fee means the user receives 0.997x the raw AMM rate.
-  // Solve at the fee-adjusted raw rate: (sats / rateTokens) * (1000 / 997)
-  // without truncating small or sub-sat rates before taking the square root.
-  const numEff = includeFees ? sats * 1000n : sats;
-  const denEff = includeFees ? rateTokens * 997n : rateTokens;
-
   let totalAmount = 0n;
   for (const pool of pools) {
+    // Fees make the effective rate lower than the raw AMM rate, so solve at the raw rate that ends up at
+    // the limit, without truncating small or sub-sat rates before taking the square root.
+    const feeFactor = sellFeeFactor(pool);
+    const numEff = includeFees ? sats * feeFactor.denominator : sats;
+    const denEff = includeFees ? rateTokens * feeFactor.numerator : rateTokens;
     const poolConstantK = pool.tokens * pool.sats;
     const tokens = pool.tokens;
     // Floor so remaining marginal rate K / tokensAtLimit^2 stays at or above the limit
@@ -411,60 +413,101 @@ export function computeSellAmountAboveRate(
 }
 
 /**
- * Split a buy of `totalTokensToBuy` optimally across pools, eliminating pools whose savings don't justify their tx byte cost.
+ * Drop pools whose contribution does not justify their transaction bytes, re-solving the split each time.
+ *
+ * @param totalCost Net cost of a split, lower is better (a sell passes its proceeds negated).
  */
-export function computeOptimalBuy(
-  pools: CauldronActivePool[],
-  totalTokensToBuy: bigint,
-  txFeePerByte: bigint = 1n,
-  maxPools: number = MAX_POOLS_PER_TRANSACTION
-): PoolAllocation[] {
-  if (pools.length === 0) throw new Error('No pools provided');
+function eliminatePools<Pool extends SwapPool>(
+  initialAllocations: Allocation<Pool>[],
+  txFeePerByte: bigint,
+  solve: (pools: Pool[]) => Allocation<Pool>[],
+  totalCost: (allocations: Allocation<Pool>[]) => bigint,
+) {
+  let allocations = initialAllocations;
+  let changed = true;
+  while (changed && allocations.length > 1) {
+    changed = false;
+    allocations.sort((a, b) => (a.demand < b.demand ? -1 : a.demand > b.demand ? 1 : 0));
+    const currentTotalCost = totalCost(allocations);
 
-  let allocations = solveBuyAllocations(pools, totalTokensToBuy);
-
-  // Pool elimination: drop pools whose savings < tx byte cost
-  if (allocations.length > 1) {
-    const poolByteCost = 197n * txFeePerByte;
-    let changed = true;
-    while (changed && allocations.length > 1) {
-      changed = false;
-      allocations.sort((a, b) => (a.demand < b.demand ? -1 : a.demand > b.demand ? 1 : 0));
-
-      const smallest = allocations[0];
-      if (smallest.demand <= 0n) {
-        allocations = allocations.slice(1);
-        changed = true;
-        continue;
-      }
-
-      const currentTotalCost = allocations.reduce(
-        (sum, allocation) => sum + calcBuyFromPool(allocation.pool, allocation.demand).supplyAmount, 0n
-      );
-
-      const remainingPools = allocations.slice(1).map(allocation => allocation.pool);
+    // The smallest allocation is the cheapest to lose, but a Guanaco pool costs more to include than a
+    // Cauldron pool, so try the smallest of each
+    const candidates = new Set([
+      allocations[0],
+      allocations.find(allocation => allocation.pool.protocol === 'guanaco') ?? allocations[0],
+    ]);
+    for (const candidate of candidates) {
+      const remainingPools = allocations.filter(allocation => allocation !== candidate).map(allocation => allocation.pool);
       try {
-        const newAllocations = solveBuyAllocations(remainingPools, totalTokensToBuy);
-        const newTotalCost = newAllocations.reduce(
-          (sum, allocation) => sum + calcBuyFromPool(allocation.pool, allocation.demand).supplyAmount, 0n
-        );
-
-        if (newTotalCost - currentTotalCost < poolByteCost) {
+        const newAllocations = solve(remainingPools);
+        if (totalCost(newAllocations) - currentTotalCost < poolSizeBytes(candidate.pool) * txFeePerByte) {
           allocations = newAllocations;
           changed = true;
+          break;
         }
       } catch {
         // Can't fulfill without this pool, keep it
       }
     }
   }
+  return allocations;
+}
 
-  // Hard cap: limit pools to stay within tx size limits
-  if (allocations.length > maxPools) {
-    allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
-    const cappedPools = allocations.slice(0, maxPools).map(allocation => allocation.pool);
-    allocations = solveBuyAllocations(cappedPools, totalTokensToBuy);
+// Hard cap: limit pools to stay within tx size limits
+function capPools<Pool extends SwapPool>(
+  allocations: Allocation<Pool>[],
+  maxPools: number,
+  solve: (pools: Pool[]) => Allocation<Pool>[],
+) {
+  const hasGuanacoPool = allocations.some(({ pool }) => pool.protocol === 'guanaco');
+  const poolLimit = hasGuanacoPool ? Math.min(maxPools, MAX_POOLS_WITH_GUANACO) : maxPools;
+  if (allocations.length <= poolLimit) return allocations;
+  allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
+  return solve(allocations.slice(0, poolLimit).map(allocation => allocation.pool));
+}
+
+/**
+ * A Guanaco pool with the best rate can still be the worse choice for a small trade because of its treasury
+ * output, so compare the split with the one that only uses Cauldron pools.
+ */
+function preferCheapestSplit<Pool extends SwapPool>(
+  pools: Pool[],
+  txFeePerByte: bigint,
+  totalCost: (allocations: Allocation<Pool>[]) => bigint,
+  optimize: (pools: Pool[]) => Allocation<Pool>[],
+) {
+  const allocations = optimize(pools);
+  const cauldronPools = pools.filter(pool => pool.protocol !== 'guanaco');
+  if (cauldronPools.length === 0 || allocations.every(({ pool }) => pool.protocol !== 'guanaco')) return allocations;
+  const costWithBytes = (candidate: Allocation<Pool>[]) =>
+    candidate.reduce((sum, { pool }) => sum + poolSizeBytes(pool) * txFeePerByte, totalCost(candidate));
+  try {
+    const cauldronAllocations = optimize(cauldronPools);
+    return costWithBytes(cauldronAllocations) < costWithBytes(allocations) ? cauldronAllocations : allocations;
+  } catch {
+    // Can't fulfill with the Cauldron pools alone
+    return allocations;
   }
+}
+
+/**
+ * Split a buy of `totalTokensToBuy` optimally across pools, eliminating pools whose savings don't justify their tx byte cost.
+ */
+export function computeOptimalBuy<Pool extends SwapPool = CauldronActivePool>(
+  pools: Pool[],
+  totalTokensToBuy: bigint,
+  txFeePerByte: bigint = 1n,
+  maxPools: number = MAX_POOLS_PER_TRANSACTION
+): PoolAllocation<Pool>[] {
+  if (pools.length === 0) throw new Error('No pools provided');
+
+  const solve = (candidatePools: Pool[]) => solveBuyAllocations(candidatePools, totalTokensToBuy);
+  const totalCost = (candidateAllocations: Allocation<Pool>[]) => candidateAllocations.reduce(
+    (sum, allocation) => sum + calcBuyFromPool(allocation.pool, allocation.demand).supplyAmount, 0n
+  );
+  const allocations = preferCheapestSplit(pools, txFeePerByte, totalCost, candidatePools =>
+    capPools(eliminatePools(solve(candidatePools), txFeePerByte, solve, totalCost), maxPools, solve)
+  );
 
   return allocations.map(allocation => {
     const { supplyAmount, feeAmount } = calcBuyFromPool(allocation.pool, allocation.demand);
@@ -475,58 +518,22 @@ export function computeOptimalBuy(
 /**
  * Split a sell of `totalTokensToSell` optimally across pools, eliminating pools whose savings don't justify their tx byte cost.
  */
-export function computeOptimalSell(
-  pools: CauldronActivePool[],
+export function computeOptimalSell<Pool extends SwapPool = CauldronActivePool>(
+  pools: Pool[],
   totalTokensToSell: bigint,
   txFeePerByte: bigint = 1n,
   maxPools: number = MAX_POOLS_PER_TRANSACTION
-): PoolAllocation[] {
+): PoolAllocation<Pool>[] {
   if (pools.length === 0) throw new Error('No pools provided');
 
-  let allocations = solveSellAllocations(pools, totalTokensToSell);
-
-  // Pool elimination: drop pools whose savings < tx byte cost
-  if (allocations.length > 1) {
-    const poolByteCost = 197n * txFeePerByte;
-    let changed = true;
-    while (changed && allocations.length > 1) {
-      changed = false;
-      allocations.sort((a, b) => (a.demand < b.demand ? -1 : a.demand > b.demand ? 1 : 0));
-
-      const smallest = allocations[0];
-      if (smallest.demand <= 0n) {
-        allocations = allocations.slice(1);
-        changed = true;
-        continue;
-      }
-
-      const currentTotalReceived = allocations.reduce(
-        (sum, allocation) => sum + calcSellToPool(allocation.pool, allocation.demand).supplyAmount, 0n
-      );
-
-      const remainingPools = allocations.slice(1).map(allocation => allocation.pool);
-      try {
-        const newAllocations = solveSellAllocations(remainingPools, totalTokensToSell);
-        const newTotalReceived = newAllocations.reduce(
-          (sum, allocation) => sum + calcSellToPool(allocation.pool, allocation.demand).supplyAmount, 0n
-        );
-
-        if (currentTotalReceived - newTotalReceived < poolByteCost) {
-          allocations = newAllocations;
-          changed = true;
-        }
-      } catch {
-        // Can't fulfill without this pool, keep it
-      }
-    }
-  }
-
-  // Hard cap: limit pools to stay within tx size limits
-  if (allocations.length > maxPools) {
-    allocations.sort((a, b) => (b.demand > a.demand ? 1 : b.demand < a.demand ? -1 : 0));
-    const cappedPools = allocations.slice(0, maxPools).map(allocation => allocation.pool);
-    allocations = solveSellAllocations(cappedPools, totalTokensToSell);
-  }
+  const solve = (candidatePools: Pool[]) => solveSellAllocations(candidatePools, totalTokensToSell);
+  const totalCost = (candidateAllocations: Allocation<Pool>[]) => candidateAllocations.reduce(
+    (sum, allocation) => sum - calcSellToPool(allocation.pool, allocation.demand).supplyAmount, 0n
+  );
+  const allocations = preferCheapestSplit(pools, txFeePerByte, totalCost, candidatePools =>
+    capPools(eliminatePools(solve(candidatePools), txFeePerByte, solve, totalCost), maxPools, solve)
+  );
+  if (totalCost(allocations) > 0n) throw new Error('Sale is too small to pay for the Guanaco treasury output');
 
   return allocations.map(allocation => {
     const { supplyAmount, feeAmount } = calcSellToPool(allocation.pool, allocation.demand);

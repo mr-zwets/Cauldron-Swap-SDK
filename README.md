@@ -149,6 +149,31 @@ const sellableAmount = computeSellAmountAboveRate(cauldronPools, 80n)
 const result = await prepareBuyTokens(cauldronPools, buyableAmount, userTokenAddress, signer)
 ```
 
+## Guanaco Pools
+
+[Guanaco](https://www.guanaco.fi/) V1 pools are supported as an optional add-on for buying and selling.
+Pass them to the same functions, on their own or mixed with Cauldron pools, and the trade is split across
+both with each pool's own fee taken into account:
+
+```ts
+const pools = [
+  ...await cauldron.getCauldronPools(tokenId),
+  ...await cauldron.getGuanacoPools(tokenId),
+]
+const { transactionBuilder } = await cauldron.prepareBuyTokens(pools, amountToBuy, userTokenAddress, signer)
+```
+
+The utils (`computeBuyAmountBelowRate`, `computeOptimalSell`, ...) accept mixed pools as well. Good to know:
+
+- Guanaco has no indexer, so pools are discovered through Chaingraph and read from the provider, on mainnet
+  only. Discovery is the slow part: call `getGuanacoContracts()` once and pass the result as the second
+  argument of `cauldron.getGuanacoPools` to skip it.
+- Every Guanaco pool in a trade pays a treasury output of at least 546 sats, included in the reported cost
+  and fees. A sale too small to cover it throws.
+- `bestMarginalBuyRate` and `bestMarginalSellRate` are rates before fees, so with different fee tiers the
+  best rate is not necessarily the cheapest pool to trade with.
+- Creating and withdrawing Guanaco pools is not supported.
+
 ## Create Pool
 
 ```ts

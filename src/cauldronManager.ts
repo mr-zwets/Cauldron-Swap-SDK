@@ -1,6 +1,7 @@
 import type { Network, NetworkProvider, SpendableUtxo } from 'cashscript';
-import type { CauldronActivePool, CauldronNetwork, TaggedUtxo, UserAddressConfig } from './interfaces.js';
+import type { CauldronActivePool, CauldronNetwork, GuanacoContract, SwapPool, TaggedUtxo, UserAddressConfig } from './interfaces.js';
 import { assertValidFeeRate, DEFAULT_FEE_RATE_SATS_PER_BYTE } from './fees.js';
+import { getGuanacoPools } from './guanacoDiscovery.js';
 import { getCauldronPools } from './indexer.js';
 import {
   prepareBuyTokens,
@@ -51,8 +52,13 @@ export class CauldronManager {
     return getCauldronPools(tokenId, this.network, this.indexerUrl)
   }
 
+  /** Guanaco pools can be passed to the buy and sell methods, on their own or mixed with Cauldron pools. */
+  getGuanacoPools(tokenId:string, contracts?:GuanacoContract[]){
+    return getGuanacoPools(tokenId, this.provider, contracts)
+  }
+
   prepareBuyTokens(
-    pools:CauldronActivePool[],
+    pools:SwapPool[],
     amountToBuy:bigint,
     userTokenAddress:string,
     signer:string | Uint8Array,
@@ -63,8 +69,8 @@ export class CauldronManager {
     )
   }
 
-  prepareBuyTransaction(
-    pools: CauldronActivePool[],
+  prepareBuyTransaction<Pool extends SwapPool>(
+    pools: Pool[],
     amountToBuy: bigint,
     userAddressConfig: UserAddressConfig,
     userUtxos?: TaggedUtxo[],
@@ -75,7 +81,7 @@ export class CauldronManager {
   }
 
   prepareSellTokens(
-    pools:CauldronActivePool[],
+    pools:SwapPool[],
     amountToSell:bigint,
     userTokenAddress:string,
     signer:string | Uint8Array,
@@ -86,8 +92,8 @@ export class CauldronManager {
     )
   }
 
-  prepareSellTransaction(
-    pools: CauldronActivePool[],
+  prepareSellTransaction<Pool extends SwapPool>(
+    pools: Pool[],
     amountToSell: bigint,
     userAddressConfig: UserAddressConfig,
     userUtxos?: TaggedUtxo[],

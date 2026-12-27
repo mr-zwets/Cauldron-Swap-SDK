@@ -33,6 +33,8 @@ pnpm test -- --run test/swap.test.ts  # run a single test file
 - `src/multipool.ts` — Pure bigint math module for optimal trade splitting across multiple pools. Exports `computeOptimalBuy`, `computeOptimalSell`, rate-targeted helpers (`computeBuyAmountBelowRate`, `computeSellAmountAboveRate`), price-impact helpers (`bestMarginalBuyRate`, `bestMarginalSellRate`, `computeEffectiveBuyImpact`/`Sell`, `computeMarginalBuyImpact`/`Sell`), and math utilities (`isqrt`, `ceilDiv`, `calcBuyFromPool`, `calcSellToPool`)
 - `src/contract.ts` — Builds the 68-byte raw BCH Script Cauldron redeemScript for a given `owner_pkh`, derives its P2SH32 `lockingBytecode` and token address, and provides CashScript `0.14.1` custom `Unlocker`s (`createCauldronSwapUnlocker`, `createCauldronManagePoolUnlocker`) (see `docs/contract.md`)
 - `src/utils.ts` — `convertPoolToUtxo()` adapts pool data to CashScript `SpendableUtxo` format (including P2SH32 `lockingBytecode`); `validateTokenAddress()` validates CashAddress is token-aware; `gatherBchUtxos()` / `gatherTokenUtxos()` for UTXO selection
+- `src/guanacoContract.ts` / `src/guanacoDiscovery.ts` — Optional Guanaco V1 pool support for buys and sells; a pool without a `protocol` is a Cauldron pool
+- `src/poolQuotes.ts` — Per-protocol fee math for a trade against a single pool
 - `src/interfaces.ts` — `CauldronActivePool`, `PoolAllocation`, `CauldronNetwork`, `UserAddressConfig`, `UserInputRef`, `TaggedUtxo`, and `Prepare*TransactionResult` type definitions
 - `src/fees.ts` / `src/errors.ts` — Fee rate handling and the typed funding errors
 
@@ -68,7 +70,7 @@ Transactions use CashScript's `TransactionBuilder` (not the contract's higher-le
 
 UTXO selection: `prepareBuyTokens` uses `gatherBchUtxos` (multi-input, since trade amounts can be large). `prepareSellTokens` uses `gatherTokenUtxos` + `gatherBchUtxos` for any shortfall. `prepareCreatePool` uses both.
 
-Miner fees (`src/fees.ts`): each prepare function takes an optional trailing `feeRateSatsPerByte`, defaulting to 1.2. The exact fee is settled by the BCH change output, which is therefore always added last. Funding failures throw the typed errors in `src/errors.ts`.
+Miner fees (`src/fees.ts`): each prepare function takes an optional trailing `feeRateSatsPerByte`, defaulting to 1.2. The exact fee is settled by the BCH change output, which is therefore always added last (only Guanaco treasury outputs follow it). Funding failures throw the typed errors in `src/errors.ts`.
 
 Pool creation (`prepareCreatePool`): Derives the owner's token address and PKH from the signer, templates the contract artifact, and builds a transaction that sends BCH + tokens to the contract's token address. Output order: pool UTXO (index 0), `OP_RETURN SUMMON <PKH>` (index 1, for indexer discovery), then change outputs. Unlike buy/sell/withdraw, it does not take a `userTokenAddress` parameter — the address is derived from the signer.
 

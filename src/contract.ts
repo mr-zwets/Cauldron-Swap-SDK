@@ -117,14 +117,17 @@ export function cauldronLockingBytecodeHex(ownerPkh: string): string {
 
 /** Derive the token-aware P2SH32 CashAddress for a Cauldron pool on `network`. */
 export function cauldronPoolTokenAddress(ownerPkh: string, network: Network): string {
-  const bytecode = cauldronLockingBytecode(ownerPkh);
+  return tokenAddressFromLockingBytecode(cauldronLockingBytecode(ownerPkh), network);
+}
+
+export function tokenAddressFromLockingBytecode(bytecode: Uint8Array, network: Network) {
   const result = lockingBytecodeToCashAddress({
     bytecode,
     prefix: getNetworkPrefix(network),
     tokenSupport: true,
   });
   if (typeof result === 'string') {
-    throw new Error(`Failed to encode Cauldron pool address: ${result}`);
+    throw new Error(`Failed to encode pool address: ${result}`);
   }
   return result.address;
 }
